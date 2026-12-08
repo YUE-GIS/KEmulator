@@ -2,28 +2,35 @@
 """
 KEmulator nnmod bridge client - Windows native (no WSL, no POSIX FIFO).
 
-The upstream bridge frontend uses 4 POSIX FIFOs + a shared mmap file, which
-doesn't work on Windows. This fork replaces the 4 FIFOs with 4 loopback TCP
-channels while keeping the exact same on-wire protocol and the mmap screen
-file. Works on Windows, Linux and macOS.
+Upstream bridge uses 4 POSIX FIFOs + a shared mmap file (Windows cannot create
+FIFOs). Our fork replaces the 4 FIFOs with 4 loopback TCP channels, keeping the
+exact on-wire protocol and the mmap screen file. Works on Windows/Linux/macOS.
 
-Protocol reference: BridgeFrontendDocs.md in shinovon/KEmulator.
-
-Architecture (client side):
+Protocol:
   CH 'I'  client -> emu   ASCII command lines ("K D -6\\n" etc)
-  CH 'S'  emu    -> client binary packets: 1 byte type + 4 byte BE length + payload
-  CH 'R'  emu    -> client one byte 0x0A when a frame is ready
-  CH 'D'  client -> emu   one byte 0x0A after the frame is consumed
+  CH 'S'  emu    -> client binary: 1 byte type + 4 byte BE length + payload
+  CH 'R'  emu    -> client 0x0A when a frame is ready
+  CH 'D'  client -> emu   0x0A after the frame has been consumed
   screen  mmap file, W*H*4 bytes RGBA8888, written by emu, read by client
+  screen.meta (optional, written by emu) authoritative width/height/bpp/frame
+
+Frame ownership (important for deterministic capture):
+  emu writes framebuffer -> sends 'R' -> blocks on 'D' -> writes next frame.
+  Therefore the client MUST read the framebuffer BEFORE sending the 'D' pulse.
+  - Default (manual_frames=False): a pump thread auto-consumes each frame so the
+    emulator never stalls (simple "live view" behaviour).
+  - Deterministic mode (manual_frames=True): call read_frame()/wait_frames(n);
+    only those calls send 'D'. Guarantees you read a complete, stable frame.
 
 Usage:
-  python3 bridge_client.py game.jar --emu-jar KEmulator-bridge.jar \
-      --java "C:\\Program Files\\Java\\jre1.8.0_351\\bin\\java.exe" \
-      --snapshot frame.png
+  python3 bridge_client.py game.jar --snapshot frame.png
+  python3 bridge_client.py game.jar --rms <savedir> --wait-frames 120 --snapshot f.png
 """
 
 import argparse
 import os
+import queue
+import re
 import socket
 import struct
 import subprocess
@@ -39,14 +46,13 @@ CH_READY = b'R'
 CH_READ = b'D'
 
 
-# ---- input event builders (unchanged protocol) ----
+# ---- input event builders (protocol unchanged) ----
 def key(state: str, code: int) -> bytes:
     """state: D=down, R=repeat, U=up. code: J2ME keycode (-6 = left softkey)."""
     return f"K {state} {code}\n".encode("ascii")
 
 
 def tap(pointer: int, state: str, x: int, y: int) -> bytes:
-    """state: D=down, M=move, U=up."""
     return f"T {pointer} {state} {x} {y}\n".encode("ascii")
 
 
@@ -62,32 +68,115 @@ def xray(enabled: bool) -> bytes:
     return f"X {1 if enabled else 0}\n".encode("ascii")
 
 
+class BridgeError(RuntimeError):
+    pass
+
+
 class BridgeClient:
     def __init__(self, jar: str, java: str = "java",
                  emu_jar: str = "KEmulator-bridge.jar",
                  width: int = 240, height: int = 320,
                  workdir: str = ".", port: int = 28731,
-                 bridge_dir: str | None = None):
+                 bridge_dir: str | None = None,
+                 rms_dir: str | None = None,
+                 jad: str | None = None,
+                 device: str | None = None,
+                 manual_frames: bool = False,
+                 connect_timeout: float = 20.0):
         self.jar = Path(jar).resolve()
         self.java = java
         self.emu_jar = Path(emu_jar).resolve()
         self.w, self.h = width, height
         self.workdir = Path(workdir).resolve()
         self.port = port
+        self.rms_dir = Path(rms_dir).resolve() if rms_dir else None
+        self.jad = Path(jad).resolve() if jad else None
+        self.device = device
+        self.manual_frames = manual_frames
+        self.connect_timeout = connect_timeout
         self.d = Path(bridge_dir).resolve() if bridge_dir else (Path(tempfile.gettempdir()) / "kem")
+
         self.proc = None
-        self._frames = 0
+        self._frames = 0            # number of 'ready' pulses received
+        self._consumed = 0          # number of 'D' pulses sent
         self._running = True
         self._socks = []
         self._screen = None
         self._pkt_lock = threading.Lock()
         self._packets = []
+        self._ready_q = queue.Queue()
+        self._log_tail = []
+        self._log_lock = threading.Lock()
+        self._resolved_w = None
+        self._resolved_h = None
+        # dev config path where property.txt lives (portable mode = jar dir)
+        self._property_path = self.workdir / "property.txt"
 
-    def _connect_channel(self, ident: bytes, timeout: float = 15.0) -> socket.socket:
-        """Connect to the emulator's TCP listener and announce the channel id."""
+    # ---------- logging ----------
+    def _log(self, msg: str):
+        with self._log_lock:
+            self._log_tail.append(msg.rstrip())
+            if len(self._log_tail) > 200:
+                self._log_tail.pop(0)
+        print(f"[emu] {msg.rstrip()}", file=sys.stderr)
+
+    def emulator_log(self, n: int = 20) -> str:
+        with self._log_lock:
+            return "\n".join(self._log_tail[-n:])
+
+    # ---------- setup ----------
+    def _write_property(self):
+        """Write property.txt so the emulator picks device / FPS / RMS folder."""
+        lines = {}
+        if self._property_path.exists():
+            for ln in self._property_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    lines[k.strip()] = v.strip()
+        # Fixed frame rate for reproducible captures (0/120 = unlimited).
+        lines["FrameRate"] = "30"
+        if self.device:
+            lines["Device"] = self.device
+        if self.rms_dir:
+            self.rms_dir.mkdir(parents=True, exist_ok=True)
+            lines["RMSFolder"] = str(self.rms_dir)
+        try:
+            self._property_path.write_text(
+                "\n".join(f"{k}={v}" for k, v in lines.items()) + "\n", encoding="utf-8")
+            self._log(f"[bridge] wrote {self._property_path}")
+        except OSError as e:
+            self._log(f"[bridge] WARN cannot write property.txt: {e}")
+
+    def _read_meta(self):
+        """Prefer authoritative screen.meta written by the emulator."""
+        meta = self.d / "screen.meta"
+        if meta.exists():
+            try:
+                for ln in meta.read_text(encoding="utf-8").splitlines():
+                    if "=" not in ln:
+                        continue
+                    k, v = ln.split("=", 1)
+                    k, v = k.strip().lower(), v.strip()
+                    if k == "width":
+                        self._resolved_w = int(v)
+                    elif k == "height":
+                        self._resolved_h = int(v)
+            except (OSError, ValueError):
+                pass
+        if self._resolved_w and self._resolved_h:
+            self.w, self.h = self._resolved_w, self._resolved_h
+
+    def _connect_channel(self, ident: bytes, timeout: float | None = None) -> socket.socket:
+        timeout = timeout if timeout is not None else self.connect_timeout
         deadline = time.time() + timeout
         last = None
         while time.time() < deadline:
+            # Fail fast if the emulator process already died.
+            if self.proc is not None and self.proc.poll() is not None:
+                raise BridgeError(
+                    "emulator exited before bridge was ready (code %s).\n"
+                    "--- emulator log (last 20 lines) ---\n%s"
+                    % (self.proc.returncode, self.emulator_log(20)))
             try:
                 s = socket.create_connection(("127.0.0.1", self.port), timeout=2)
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -97,7 +186,10 @@ class BridgeClient:
             except OSError as e:
                 last = e
                 time.sleep(0.2)
-        raise RuntimeError(f"cannot connect to bridge port {self.port}: {last}")
+        raise BridgeError(
+            "cannot connect to bridge port %d: %s\n"
+            "--- emulator log (last 20 lines) ---\n%s"
+            % (self.port, last, self.emulator_log(20)))
 
     @staticmethod
     def _recv_exact(s: socket.socket, n: int) -> bytes:
@@ -110,100 +202,159 @@ class BridgeClient:
         return bytes(buf)
 
     def start(self):
+        # P6: fail fast with a clear message if the port is already bound.
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", self.port))
+        except OSError as e:
+            raise BridgeError(f"bridge port {self.port} is unavailable: {e}. Use --port <other>.")
+        finally:
+            probe.close()
+
         self.d.mkdir(parents=True, exist_ok=True)
+        self._write_property()
+
         screen = self.d / "screen"
-        # Pre-allocate framebuffer file; the emulator maps it read-write.
         with open(screen, "wb") as f:
             f.truncate(4 * self.w * self.h)
 
-        libs = [p for p in self.workdir.glob("*.jar")]
+        libs = [p for p in self.workdir.glob("*.jar") if p.resolve() != self.emu_jar]
         cp = os.pathsep.join([str(self.emu_jar)] + [str(p) for p in libs])
         cmd = [self.java,
                f"-Dkem.bridge.port={self.port}",
-               f"-Dkem.bridge.dir={self.d}",
-               "-cp", cp,
-               "emulator.Emulator",
-               "-bridge", "-jar", str(self.jar)]
-        # -size must be given as JVM args consumed by parseLaunchArgs; note the
-        # upstream frontend is constructed before parseLaunchArgs, so width/height
-        # here mainly inform our own framebuffer size. Keep them for the client.
-        print(f"[bridge] launching: {' '.join(cmd)}", file=sys.stderr)
+               f"-Dkem.bridge.dir={self.d}"]
+        if self.rms_dir:
+            cmd.append(f"-Dkem.bridge.rms={self.rms_dir}")
+        cmd += ["-cp", cp, "emulator.Emulator", "-bridge"]
+        if self.jad:
+            cmd += ["-jad", str(self.jad)]
+        cmd += ["-jar", str(self.jar)]
+
+        self._log(f"launching: {' '.join(cmd)}")
         self.proc = subprocess.Popen(cmd, cwd=str(self.workdir),
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-        # Connect in the same order the emulator accepts (I, S, R, D).
         self.fin = self._connect_channel(CH_INPUT)
         self.state = self._connect_channel(CH_STATE)
         self.ready = self._connect_channel(CH_READY)
         self.reader = self._connect_channel(CH_READ)
-        self._screen = open(screen, "r+b", buffering=0)
-
         threading.Thread(target=self._pump_output, daemon=True).start()
         threading.Thread(target=self._pump_state, daemon=True).start()
         threading.Thread(target=self._pump_frames, daemon=True).start()
-        print("[bridge] ready", file=sys.stderr)
 
+        # meta may be written slightly after listen; give it a moment.
+        time.sleep(0.2)
+        self._read_meta()
+        self._screen = open(screen, "r+b", buffering=0)
+        self._log(f"ready {self.w}x{self.h}"
+                  + (" (from screen.meta)" if self._resolved_w else ""))
+
+    # ---------- pumps ----------
     def _pump_output(self):
         for line in self.proc.stdout:
-            print(f"[emu] {line.decode('utf-8', 'replace').rstrip()}", file=sys.stderr)
+            self._log(line.decode("utf-8", "replace"))
 
     def _pump_state(self):
-        """Continuously decode state packets into a queue for get_packets()."""
         while self._running:
             try:
                 t = self.state.recv(1)
                 if not t:
                     break
-                raw_len = self._recv_exact(self.state, 4)
-                n = struct.unpack(">I", raw_len)[0]
+                n = struct.unpack(">I", self._recv_exact(self.state, 4))[0]
                 payload = self._recv_exact(self.state, n) if n else b""
                 with self._pkt_lock:
                     self._packets.append((t.decode("latin1"), payload))
-            except (OSError, EOFError) as e:
+            except (OSError, EOFError):
                 if self._running:
-                    print(f"[bridge] state pump stopped: {e}", file=sys.stderr)
+                    self._log("state pump stopped")
                 break
 
     def _pump_frames(self):
-        """Consume ready notifications and hand the buffer back to KEmulator."""
+        """Queue each 'ready'; auto-consume unless manual_frames is set."""
         while self._running:
             try:
                 b = self.ready.recv(1)
                 if not b:
                     break
                 self._frames += 1
-                self.reader.sendall(b"\x0a")
-            except OSError as e:
+                self._ready_q.put(self._frames)
+                if not self.manual_frames:
+                    self.reader.sendall(b"\x0a")
+                    self._consumed += 1
+            except OSError:
                 if self._running:
-                    print(f"[bridge] frame pump stopped: {e}", file=sys.stderr)
+                    self._log("frame pump stopped")
                 break
 
+    # ---------- input ----------
     def send(self, data: bytes):
         self.fin.sendall(data)
 
+    # ---------- state ----------
     def get_packets(self):
-        """Drain and return all queued state packets [(type_char, payload_bytes)]."""
         with self._pkt_lock:
             out = list(self._packets)
             self._packets.clear()
         return out
 
-    def grab_frame(self, out_path: str | None = None) -> bytes:
-        """Read the RGBA8888 framebuffer. Needs PIL only to save PNG."""
-        self._screen.seek(0)
-        raw = self._screen.read(4 * self.w * self.h)
-        if out_path and len(raw) == 4 * self.w * self.h:
-            try:
-                from PIL import Image
-                Image.frombytes("RGBA", (self.w, self.h), raw).save(out_path)
-            except ImportError:
-                print("[bridge] PIL not installed, raw frame only", file=sys.stderr)
-        return raw
-
+    # ---------- frames ----------
     @property
     def frames(self) -> int:
         return self._frames
 
+    def wait_frames(self, n: int = 1, timeout: float | None = None) -> int:
+        """Block until n new ready pulses arrive. Returns current frame count."""
+        target = self._frames + n
+        deadline = None if timeout is None else time.time() + timeout
+        while self._frames < target and self._running:
+            if deadline and time.time() > deadline:
+                raise BridgeError(f"timeout waiting for {n} frames (got {self._frames - (target - n)})")
+            time.sleep(0.005)
+        return self._frames
+
+    def read_frame(self, out_path: str | None = None, timeout: float | None = None,
+                   consume: bool | None = None) -> bytes:
+        """Wait for one ready pulse, read the COMPLETE frame, then hand buffer back.
+
+        In manual_frames mode this is the only thing that sends the 'D' pulse,
+        so the frame is guaranteed stable (emulator cannot write while we read).
+        """
+        if consume is None:
+            consume = self.manual_frames
+        if self.manual_frames:
+            try:
+                self._ready_q.get(timeout=timeout)
+            except queue.Empty:
+                raise BridgeError("timeout waiting for a ready frame")
+        elif self._frames == 0:
+            self.wait_frames(1, timeout)
+        raw = self.grab_frame_raw()
+        if consume:
+            self.reader.sendall(b"\x0a")
+            self._consumed += 1
+        if out_path:
+            self.save_frame(raw, out_path)
+        return raw
+
+    def grab_frame_raw(self) -> bytes:
+        self._screen.seek(0)
+        return self._screen.read(4 * self.w * self.h)
+
+    def save_frame(self, raw: bytes, out_path: str):
+        try:
+            from PIL import Image
+            Image.frombytes("RGBA", (self.w, self.h), raw).save(out_path)
+        except ImportError:
+            self._log("PIL not installed, raw frame only")
+
+    def grab_frame(self, out_path: str | None = None) -> bytes:
+        """Backward-compatible snapshot of the current buffer (no ownership wait)."""
+        raw = self.grab_frame_raw()
+        if out_path:
+            self.save_frame(raw, out_path)
+        return raw
+
+    # ---------- teardown ----------
     def stop(self):
         self._running = False
         for s in self._socks:
@@ -211,10 +362,11 @@ class BridgeClient:
                 s.close()
             except OSError:
                 pass
-        try:
-            self._screen.close()
-        except Exception:
-            pass
+        if self._screen:
+            try:
+                self._screen.close()
+            except Exception:
+                pass
         if self.proc:
             try:
                 self.proc.wait(timeout=5)
@@ -232,26 +384,32 @@ def main():
     ap.add_argument("--workdir", default=".")
     ap.add_argument("--port", type=int, default=28731)
     ap.add_argument("--bridge-dir", default=None)
-    ap.add_argument("--snapshot", help="save first frame to this PNG path")
+    ap.add_argument("--rms", dest="rms_dir", help="RMS save directory (load an existing save)")
+    ap.add_argument("--jad", help="optional JAD file")
+    ap.add_argument("--device", help="device preset (e.g. SonyEricssonK800)")
+    ap.add_argument("--manual-frames", action="store_true",
+                    help="deterministic mode: only read_frame()/wait_frames consume frames")
+    ap.add_argument("--wait-frames", type=int, default=0,
+                    help="block until N frames rendered before snapshot")
+    ap.add_argument("--snapshot", help="save captured frame to this PNG path")
     args = ap.parse_args()
 
     c = BridgeClient(args.jar, java=args.java, emu_jar=args.emu_jar,
                      width=args.width, height=args.height, workdir=args.workdir,
-                     port=args.port, bridge_dir=args.bridge_dir)
-    c.start()
+                     port=args.port, bridge_dir=args.bridge_dir, rms_dir=args.rms_dir,
+                     jad=args.jad, device=args.device, manual_frames=args.manual_frames)
     try:
-        time.sleep(4)  # let MIDlet boot
-        print(f"[bridge] frames seen: {c.frames}", file=sys.stderr)
-        print(f"[bridge] packets: {[t for t, _ in c.get_packets()]}", file=sys.stderr)
+        c.start()
+        if args.wait_frames:
+            c.wait_frames(args.wait_frames, timeout=60)
+        print(f"[bridge] frames={c.frames} packets={[t for t,_ in c.get_packets()]}",
+              file=sys.stderr)
         if args.snapshot:
-            c.grab_frame(args.snapshot)
-            print(f"[bridge] saved {args.snapshot}", file=sys.stderr)
-        # Demo: press and release left softkey
-        c.send(key("D", -6))
-        time.sleep(0.1)
-        c.send(key("U", -6))
-        time.sleep(2)
-        print(f"[bridge] frames after key: {c.frames}", file=sys.stderr)
+            raw = c.read_frame(args.snapshot) if args.manual_frames else c.grab_frame(args.snapshot)
+            print(f"[bridge] saved {args.snapshot} ({len(raw)} bytes)", file=sys.stderr)
+    except BridgeError as e:
+        print(f"[bridge] ERROR: {e}", file=sys.stderr)
+        raise SystemExit(2)
     finally:
         c.stop()
 
