@@ -1,19 +1,42 @@
 KEmulator nnmod - TCP bridge build (Windows-native, no WSL)
 
-Run (use JRE 8; JRE 17-21 may work but 8 is safest):
-  "C:\Program Files\Java\jre1.8.0_351\bin\java.exe" ^
-    -Dkem.bridge.port=28731 -Dkem.bridge.dir=C:\temp\kem ^
-    -cp "KEmulator-bridge.jar;lib\*" emulator.Emulator -bridge -jar game.jar
+JRE 8 is required. This machine has it at:
+  C:\Program Files\Java\jre1.8.0_351\bin\java.exe
+(Do NOT use the default JDK 25 - KEmulator relies on APIs removed in modern JDKs.)
 
-Or let the client launch it for you:
-  python bridge_client.py game.jar ^
-    --java "C:\Program Files\Java\jre1.8.0_351\bin\java.exe" ^
-    --emu-jar KEmulator-bridge.jar --snapshot frame.png
+First frame screenshot (emulator launches itself, then you press keys):
+  cd E:\test\WorkBuddy CN\gsxj3_tools\artifact\runtime
+  python bridge_client.py "C:\path\to\gwxj3.jar" --snapshot frame.png
 
-Client protocol helpers: key('D',-6), tap(0,'D',x,y), command(id),
-permission(id), xray(True). Control via the returned BridgeClient object.
+Deterministic capture (fixed 30 FPS, complete-frame ownership):
+  python bridge_client.py gwxj3.jar --manual-frames --wait-frames 120 --snapshot map01.png
+  --manual-frames : only read_frame()/wait_frames() hand the buffer back, so the
+                    frame you read cannot be half-written by the emulator.
+  --wait-frames N : block until N frames rendered before acting.
 
-Ports/channels (all loopback TCP, announced by 1 byte):
-  I = input (client->emu), S = state (emu->client),
-  R = ready (emu->client), D = read (client->emu)
-Framebuffer: <kem.bridge.dir>\screen, W*H*4 RGBA8888.
+Load an existing save to jump straight to a map (88-map reference capture):
+  python bridge_client.py gwxj3.jar --rms "E:\test\kemsaves\map07" \
+      --manual-frames --wait-frames 60 --snapshot map07.png
+  --rms <dir> points RecordStore at a prepared save directory. Put the exported
+  RMS (idx + *.rms files) there; the MIDlet boots into that save's state.
+
+Other options:
+  --device SonyEricssonK800   device preset
+  --jad file.jad              optional JAD (some MIDlets need its parameters)
+  --port 28731                TCP port (auto-fails with a clear message if busy)
+  --width/--height            fallback size; emulator's screen.meta wins if present
+  --bridge-dir <dir>          where screen + screen.meta live (default %TEMP%\kem)
+
+Python API (import bridge_client):
+  c = BridgeClient(jar, java=JRE8, emu_jar=..., manual_frames=True, rms_dir=...)
+  c.start()
+  c.wait_frames(120)             # deterministic settle
+  raw = c.read_frame("map.png")  # complete frame, then hand buffer back
+  c.send(key('D', -6))           # left softkey down
+  c.send(key('U', -6))           # up
+  pkts = c.get_packets()         # state events: (type_char, payload)
+  c.stop()
+
+Channels (loopback TCP, 1-byte id on connect):
+  I=input(client->emu)  S=state(emu->client)  R=ready(emu->client)  D=read(client->emu)
+Framebuffer: <bridge-dir>\screen, W*H*4 RGBA8888; geometry in screen.meta.
