@@ -84,8 +84,10 @@ public class BridgeFrontend implements IEmulatorFrontend {
 		if (!dir.endsWith("/") && !dir.endsWith("\\")) dir += "/";
 		int port = Integer.getInteger("kem.bridge.port", 28731);
 
-		MappedByteBuffer _buffer;
-		FileChannel _bufferChannel;
+		// Initialize to null so Java's definite-assignment analysis accepts the
+		// final fields below (System.exit in catch is not treated as terminal).
+		MappedByteBuffer _buffer = null;
+		FileChannel _bufferChannel = null;
 		try {
 			File screenFile = new File(dir + "screen");
 			File parent = screenFile.getParentFile();
@@ -102,7 +104,7 @@ public class BridgeFrontend implements IEmulatorFrontend {
 		OutputStream _statepipe = null;
 		OutputStream _readypipe = null;
 		InputStream _readpipe = null;
-		ServerSocket _server;
+		ServerSocket _server = null;
 		try {
 			_server = new ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"));
 			System.out.println("[bridge] TCP listening on 127.0.0.1:" + port);
