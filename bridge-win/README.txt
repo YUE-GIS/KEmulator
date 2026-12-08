@@ -12,7 +12,10 @@ Deterministic capture (fixed 30 FPS, complete-frame ownership):
   python bridge_client.py gwxj3.jar --manual-frames --wait-frames 120 --snapshot map01.png
   --manual-frames : only read_frame()/wait_frames() hand the buffer back, so the
                     frame you read cannot be half-written by the emulator.
-  --wait-frames N : block until N frames rendered before acting.
+                    Each frame MUST be acked; wait_frames() reads the buffer and
+                    sends the ack itself, so use it instead of sleeping.
+  --wait-frames N : advance exactly N frames, then snapshot.
+  Verified: two runs of the same jar + same frame count produce byte-identical PNGs.
 
 Load an existing save to jump straight to a map (88-map reference capture):
   python bridge_client.py gwxj3.jar --rms "E:\test\kemsaves\map07" \
@@ -21,9 +24,16 @@ Load an existing save to jump straight to a map (88-map reference capture):
   RMS (idx + *.rms files) there; the MIDlet boots into that save's state.
 
 Other options:
-  --device SonyEricssonK800   device preset (passed to the emulator as -device)
+  --device "240x320 (COMMON - full screen)"
+                              device preset, passed as -device. Names come from
+                              res/presets.xml inside the jar and follow the pattern
+                              "<size> (<vendor> - <note>)". Plain model codes like
+                              "SonyEricssonK800" do NOT exist. List them with:
+                                unzip -p KEmulator-bridge.jar res/presets.xml | grep -o 'name="[^"]*"'
   --jad file.jad              optional JAD (some MIDlets need its parameters)
   --port 28731                TCP port (auto-fails with a clear message if busy)
+  --log-file emu.log          write the emulator's stdout to a file (recommended:
+                              nothing is lost when the process stalls or dies)
   --width/--height            framebuffer size, passed as -screen WxH (authoritative)
   --bridge-dir <dir>          where screen + screen.meta live (default %TEMP%\kem)
 
