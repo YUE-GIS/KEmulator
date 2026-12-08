@@ -97,7 +97,7 @@ public class BridgeFrontend implements IEmulatorFrontend {
 		} catch (IOException e) {
 			e.printStackTrace();
 			System.exit(24);
-			return;
+			throw new RuntimeException(e); // unreachable after exit; satisfies Java 8 definite assignment
 		}
 
 		BufferedReader _inputpipe = null;
@@ -138,7 +138,7 @@ public class BridgeFrontend implements IEmulatorFrontend {
 		} catch (IOException e) {
 			e.printStackTrace();
 			System.exit(22);
-			return;
+			throw new RuntimeException(e); // unreachable after exit; satisfies Java 8 definite assignment
 		}
 
 		frameBuffer = _buffer;
