@@ -51,11 +51,13 @@ class Session:
 
     # ---- primitives ----
     def press(self, code: int, hold_frames: int = 0):
+        # Down and up must be separated by real frames: the MIDlet only samples
+        # input on frame boundaries, so an immediate release is dropped.
+        hold = hold_frames or 4
         self.c.send(key("D", code))
-        if hold_frames:
-            self.c.wait_frames(hold_frames, timeout=30)
+        self.c.wait_frames(hold, timeout=30)
         self.c.send(key("U", code))
-        self._step({"op": "key", "code": code, "hold": hold_frames})
+        self._step({"op": "key", "code": code, "hold": hold})
         self.settle_frames()
 
     def tap(self, x: int, y: int):
@@ -101,7 +103,7 @@ class Session:
         for st in steps:
             op = st.get("op")
             if op == "key":
-                self.press(int(st["code"]), int(st.get("hold", 0)))
+                self.press(parse_key_names(str(st["code"])), int(st.get("hold", 0)))
             elif op == "tap":
                 self.tap(int(st["x"]), int(st["y"]))
             elif op == "wait":
