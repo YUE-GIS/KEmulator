@@ -439,11 +439,40 @@ class BridgeClient:
         return self._screen.read(4 * self.w * self.h)
 
     def save_frame(self, raw: bytes, out_path: str):
+        """Write RGBA8888 to PNG.
+
+        Pillow is optional: if it is missing we still have to produce an image,
+        otherwise a whole capture run ends with no output and no obvious reason.
+        """
         try:
             from PIL import Image
             Image.frombytes("RGBA", (self.w, self.h), raw).save(out_path)
+            return
         except ImportError:
-            self._log("PIL not installed, raw frame only")
+            self._log("Pillow not installed - using the built-in PNG encoder")
+        self._write_png(raw, out_path)
+
+    def _write_png(self, raw: bytes, out_path: str):
+        import zlib
+        w, h = self.w, self.h
+        stride = w * 4
+        buf = raw[:stride * h].ljust(stride * h, b"\x00")
+        rows = bytearray()
+        for y in range(h):
+            rows += b"\x00"  # filter type 0 (none)
+            rows += buf[y * stride:(y + 1) * stride]
+
+        def chunk(tag: bytes, data: bytes) -> bytes:
+            body = tag + data
+            return (struct.pack(">I", len(data)) + body
+                    + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
+
+        png = (b"\x89PNG\r\n\x1a\n"
+               + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(bytes(rows), 6))
+               + chunk(b"IEND", b""))
+        with open(out_path, "wb") as f:
+            f.write(png)
 
     def grab_frame(self, out_path: str | None = None) -> bytes:
         """Backward-compatible snapshot of the current buffer (no ownership wait)."""
