@@ -21,11 +21,15 @@ Load an existing save to jump straight to a map (88-map reference capture):
   RMS (idx + *.rms files) there; the MIDlet boots into that save's state.
 
 Other options:
-  --device SonyEricssonK800   device preset
+  --device SonyEricssonK800   device preset (passed to the emulator as -device)
   --jad file.jad              optional JAD (some MIDlets need its parameters)
   --port 28731                TCP port (auto-fails with a clear message if busy)
-  --width/--height            fallback size; emulator's screen.meta wins if present
+  --width/--height            framebuffer size, passed as -screen WxH (authoritative)
   --bridge-dir <dir>          where screen + screen.meta live (default %TEMP%\kem)
+
+The emulator re-execs itself when it has to restart (library retry / new jar).
+This build forwards -Dkem.bridge.*, -bridge, -screen and -device to the child
+process, so the client keeps talking to the same port and framebuffer.
 
 Python API (import bridge_client):
   c = BridgeClient(jar, java=JRE8, emu_jar=..., manual_frames=True, rms_dir=...)
