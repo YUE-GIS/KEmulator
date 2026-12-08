@@ -626,10 +626,15 @@ public class Emulator implements Runnable {
 				return;
 			}
 			
-			if (bridge)
-				Emulator.emulatorimpl = new BridgeFrontend("/tmp/kem/",
-						startWidth != 0 ? startWidth : 240, startHeight != 0 ? startHeight : 320);
-			else
+			if (bridge) {
+				// The bridge allocates the shared framebuffer in its constructor, so the
+				// geometry must be known *before* the frontend exists. parseLaunchArgs()
+				// runs later, therefore pre-scan -screen here.
+				preScanScreenArg(args);
+				if (startWidth == 0) startWidth = 240;
+				if (startHeight == 0) startHeight = 320;
+				Emulator.emulatorimpl = new BridgeFrontend("/tmp/kem/", startWidth, startHeight);
+			} else
 				Emulator.emulatorimpl = new SWTFrontend();
 			parseLaunchArgs(args);
 			// Force m3g engine to LWJGL in x64 build
@@ -643,6 +648,13 @@ public class Emulator implements Runnable {
 					+ System.getProperty("java.version") + " (" + System.getProperty("java.vendor") + ")");
 			Devices.load(Settings.deviceFile);
 			AppSettings.init();
+			// A device preset or a previous run's settings.xml can change the screen
+			// size, which would desynchronise it from the already-mapped framebuffer.
+			// In bridge mode the frontend geometry is authoritative.
+			if (bridge) {
+				AppSettings.screenWidth = startWidth;
+				AppSettings.screenHeight = startHeight;
+			}
 
 			setupMRUList();
 
@@ -746,6 +758,28 @@ public class Emulator implements Runnable {
 		} catch (Throwable ignored) {
 		}
 		System.exit(0);
+	}
+
+	/**
+	 * Reads -screen WxH out of argv before parseLaunchArgs() has run.
+	 * The bridge frontend maps its shared framebuffer during construction and
+	 * therefore needs the geometry earlier than the normal argument pass.
+	 */
+	private static void preScanScreenArg(final String[] args) {
+		for (int i = 0; i < args.length - 1; i++) {
+			if (!"-screen".equalsIgnoreCase(args[i].trim())) continue;
+			String[] size = args[i + 1].trim().toLowerCase().split("x");
+			if (size.length != 2) continue;
+			try {
+				int w = Integer.parseInt(size[0].trim());
+				int h = Integer.parseInt(size[1].trim());
+				if (w > 0 && h > 0) {
+					startWidth = w;
+					startHeight = h;
+				}
+			} catch (NumberFormatException ignored) {
+			}
+		}
 	}
 
 	private static void tryToSetDevice() {
@@ -1051,6 +1085,19 @@ public class Emulator implements Runnable {
 
 		cmd.add("-Dfile.encoding=UTF-8");
 
+		// The bridge transport lives entirely in -D properties (port, mmap dir,
+		// RMS dir). A restart re-execs a fresh JVM, which would otherwise come up
+		// with the default port and a different framebuffer directory, leaving the
+		// waiting client connected to a dead process. Forward them verbatim.
+		{
+			java.util.Properties sysProps = System.getProperties();
+			for (String propKey : sysProps.stringPropertyNames()) {
+				if (propKey.startsWith("kem.bridge.") || propKey.equals("kem.bridge")) {
+					cmd.add("-D" + propKey + "=" + sysProps.getProperty(propKey));
+				}
+			}
+		}
+
 		if (debugBuild) {
 			File f = new File(getAbsolutePath() + "/../eclipse/KEmulator_base/agent.jar");
 			if (f.exists()) {
@@ -1122,6 +1169,15 @@ public class Emulator implements Runnable {
 		if (Settings.recordedKeysFile != null) {
 			cmd.add("-rec");
 			cmd.add(Settings.recordedKeysFile);
+		}
+
+		// Restarting for a single jar drops the original argv, so re-assert the
+		// bridge flag and its geometry: the child must keep talking to the same
+		// client and map a framebuffer of the same size.
+		if (bridge) {
+			cmd.add("-bridge");
+			cmd.add("-screen");
+			cmd.add(startWidth + "x" + startHeight);
 		}
 
 		cmd.add(engine2d == 0 ? "-swt" : "-awt");
