@@ -226,6 +226,12 @@ class BridgeClient:
         if self.rms_dir:
             cmd.append(f"-Dkem.bridge.rms={self.rms_dir}")
         cmd += ["-cp", cp, "emulator.Emulator", "-bridge"]
+        # The framebuffer is mapped from the geometry we told the emulator, and
+        # -screen is what actually sets it (the emulator pre-scans it in bridge
+        # mode). Never rely on its 240x320 default.
+        cmd += ["-screen", f"{self.w}x{self.h}"]
+        if self.device:
+            cmd += ["-device", self.device]
         if self.jad:
             cmd += ["-jad", str(self.jad)]
         cmd += ["-jar", str(self.jar)]
