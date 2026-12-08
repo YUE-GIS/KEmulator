@@ -82,7 +82,8 @@ class BridgeClient:
                  jad: str | None = None,
                  device: str | None = None,
                  manual_frames: bool = False,
-                 connect_timeout: float = 20.0):
+                 connect_timeout: float = 20.0,
+                 log_file: str | None = None):
         self.jar = Path(jar).resolve()
         self.java = java
         self.emu_jar = Path(emu_jar).resolve()
@@ -94,6 +95,7 @@ class BridgeClient:
         self.device = device
         self.manual_frames = manual_frames
         self.connect_timeout = connect_timeout
+        self.log_file = Path(log_file).resolve() if log_file else None
         self.d = Path(bridge_dir).resolve() if bridge_dir else (Path(tempfile.gettempdir()) / "kem")
 
         self.proc = None
@@ -171,8 +173,10 @@ class BridgeClient:
         deadline = time.time() + timeout
         last = None
         while time.time() < deadline:
-            # Fail fast if the emulator process already died.
+            # Fail fast if the emulator process already died - but read its last
+            # words first, otherwise the diagnosis is an empty log.
             if self.proc is not None and self.proc.poll() is not None:
+                self._drain_output()
                 raise BridgeError(
                     "emulator exited before bridge was ready (code %s).\n"
                     "--- emulator log (last 20 lines) ---\n%s"
@@ -237,14 +241,19 @@ class BridgeClient:
         cmd += ["-jar", str(self.jar)]
 
         self._log(f"launching: {' '.join(cmd)}")
+        # A plain file is far more reliable than a pipe when the emulator dies or
+        # stalls: nothing is lost, and it can be tailed while the run is alive.
+        self._logfh = open(self.log_file, "wb") if self.log_file else None
         self.proc = subprocess.Popen(cmd, cwd=str(self.workdir),
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                     stdout=self._logfh if self._logfh else subprocess.PIPE,
+                                     stderr=subprocess.STDOUT)
 
         self.fin = self._connect_channel(CH_INPUT)
         self.state = self._connect_channel(CH_STATE)
         self.ready = self._connect_channel(CH_READY)
         self.reader = self._connect_channel(CH_READ)
-        threading.Thread(target=self._pump_output, daemon=True).start()
+        self._out_thread = threading.Thread(target=self._pump_output, daemon=True)
+        self._out_thread.start()
         threading.Thread(target=self._pump_state, daemon=True).start()
         threading.Thread(target=self._pump_frames, daemon=True).start()
 
@@ -257,8 +266,21 @@ class BridgeClient:
 
     # ---------- pumps ----------
     def _pump_output(self):
+        if self.proc.stdout is None:
+            return
         for line in self.proc.stdout:
             self._log(line.decode("utf-8", "replace"))
+
+    def _drain_output(self, timeout: float = 1.5):
+        """Give the log pump a moment to finish after the process died.
+
+        Without this the failure message is built from a half-empty log buffer:
+        the process exits, poll() trips immediately, and whatever it printed on
+        the way out is still sitting in the pipe.
+        """
+        t = getattr(self, "_out_thread", None)
+        if t is not None:
+            t.join(timeout)
 
     def _pump_state(self):
         while self._running:
@@ -309,7 +331,17 @@ class BridgeClient:
         return self._frames
 
     def wait_frames(self, n: int = 1, timeout: float | None = None) -> int:
-        """Block until n new ready pulses arrive. Returns current frame count."""
+        """Advance exactly n frames.
+
+        In manual_frames mode the emulator blocks inside repaint() until it gets
+        the 'D' pulse, so merely watching the counter would deadlock after the
+        first frame: every frame has to be consumed (read + ack) to let the
+        emulator render the next one.
+        """
+        if self.manual_frames:
+            for _ in range(n):
+                self.read_frame(timeout=timeout)
+            return self._frames
         target = self._frames + n
         deadline = None if timeout is None else time.time() + timeout
         while self._frames < target and self._running:
@@ -378,6 +410,11 @@ class BridgeClient:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        if getattr(self, "_logfh", None):
+            try:
+                self._logfh.close()
+            except Exception:
+                pass
 
 
 def main():
@@ -398,12 +435,15 @@ def main():
     ap.add_argument("--wait-frames", type=int, default=0,
                     help="block until N frames rendered before snapshot")
     ap.add_argument("--snapshot", help="save captured frame to this PNG path")
+    ap.add_argument("--log-file", default=None,
+                    help="write the emulator's stdout to this file instead of a pipe")
     args = ap.parse_args()
 
     c = BridgeClient(args.jar, java=args.java, emu_jar=args.emu_jar,
                      width=args.width, height=args.height, workdir=args.workdir,
                      port=args.port, bridge_dir=args.bridge_dir, rms_dir=args.rms_dir,
-                     jad=args.jad, device=args.device, manual_frames=args.manual_frames)
+                     jad=args.jad, device=args.device, manual_frames=args.manual_frames,
+                     log_file=args.log_file)
     try:
         c.start()
         if args.wait_frames:
