@@ -8,6 +8,28 @@ First frame screenshot (emulator launches itself, then you press keys):
   cd E:\test\WorkBuddy CN\gsxj3_tools\artifact\runtime
   python bridge_client.py "C:\path\to\gwxj3.jar" --snapshot frame.png
 
+Chinese text shows as boxes / empty squares:
+  Cause: the bridge has no SWT Display, so the emulator cannot enumerate fonts
+  (loadProperties() throws) and falls back to a family without CJK glyphs. On a
+  ja-JP (or any non-Chinese) host that family has no simplified forms at all.
+  Fix: the client writes DefaultFont into property.txt. It defaults to
+  "Microsoft YaHei"; override with --font "SimSun" etc. --font "" disables it.
+  Related: --encoding (default GBK) sets the JVM file.encoding, which is what
+  new String(byte[]) inside the MIDlet uses for these GBK-era JARs.
+  Both are launch-time only - file.encoding cannot be changed once the VM is up.
+
+Keys (this title is softkey-driven; FIRE/MIDDLE does nothing):
+  lsk = left softkey (-6)       rsk = right softkey (-7)
+  up/down/left/right = -1/-2/-3/-4      fire = -5      0-9 digits, * = 42, # = 35
+  The protocol sends J2ME keycodes ("K D -6"); KEmulator feeds them straight to
+  Canvas._invokeKeyPressed(), so do not send device-key indices.
+  One shot, with keys:
+    python bridge_client.py gwxj3.jar --manual-frames --boot-frames 80 \
+        --keys "down,5" --wait-frames 20 --snapshot menu.png
+  --keys        comma separated names or raw keycodes, ":N" holds for N frames
+  --key-frames  frames per press/release (default 4; raise it if keys are dropped)
+  --boot-frames frames rendered before the first key (default 60; logo intros need 80+)
+
 Deterministic capture (fixed 30 FPS, complete-frame ownership):
   python bridge_client.py gwxj3.jar --manual-frames --wait-frames 120 --snapshot map01.png
   --manual-frames : only read_frame()/wait_frames() hand the buffer back, so the
