@@ -82,4 +82,6 @@ Step-by-step capture for the 88-map comparison (recommended):
 
 Channels (loopback TCP, 1-byte id on connect):
   I=input(client->emu)  S=state(emu->client)  R=ready(emu->client)  D=read(client->emu)
-Framebuffer: <bridge-dir>\screen, W*H*4 RGBA8888; geometry in screen.meta.
+Framebuffer: <bridge-dir>\screen, W*H*4 bytes, ARGB8888 big-endian (A,R,G,B);
+geometry in screen.meta. Swizzle to RGBA before image APIs - reading it as RGBA
+paints R with the alpha byte and the whole frame looks bleached.
