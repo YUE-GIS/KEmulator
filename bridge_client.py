@@ -435,8 +435,27 @@ class BridgeClient:
         return raw
 
     def grab_frame_raw(self) -> bytes:
+        """Return the current frame as RGBA8888.
+
+        The emulator writes `ByteBuffer.putInt(argbPixel)`, i.e. big-endian
+        0xAARRGGBB - bytes are A,R,G,B. Reading those as RGBA shifts every
+        channel by one, which paints R with the always-255 alpha byte: the image
+        looks washed out / bleached rather than wrong, so it is easy to miss.
+        """
         self._screen.seek(0)
-        return self._screen.read(4 * self.w * self.h)
+        data = self._screen.read(4 * self.w * self.h)
+        if len(data) < 4:
+            return data
+        return self._argb_to_rgba(data)
+
+    @staticmethod
+    def _argb_to_rgba(data: bytes) -> bytes:
+        out = bytearray(len(data))
+        out[0::4] = data[1::4]  # R
+        out[1::4] = data[2::4]  # G
+        out[2::4] = data[3::4]  # B
+        out[3::4] = data[0::4]  # A
+        return bytes(out)
 
     def save_frame(self, raw: bytes, out_path: str):
         """Write RGBA8888 to PNG.
