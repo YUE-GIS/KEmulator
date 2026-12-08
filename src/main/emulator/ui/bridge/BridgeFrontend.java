@@ -1,5 +1,22 @@
 /*
 Copyright (c) 2025 Fyodor Ryzhov
+
+TCP bridge variant: replaces POSIX FIFOs with 4 loopback TCP channels so the
+bridge frontend works natively on Windows without WSL or named-pipe JNI.
+
+Everything else (BridgeInput / BridgeOutput / BridgeLog / DummyCaret /
+PermissionWaitData) is unchanged. Only the transport in this class differs.
+
+JVM system properties:
+  -Dkem.bridge.port=<port>   TCP port to listen on (default 28731)
+  -Dkem.bridge.dir=<dir>     directory holding the `screen` mmap file
+                             (default java.io.tmpdir/kem/)
+
+Channel handshake: client connects, sends ONE byte identifying the channel:
+  'I' = input  (client -> emu, ASCII command lines)
+  'S' = state  (emu -> client, binary packets)
+  'R' = ready  (emu -> client, 0x0A per frame)
+  'D' = read   (client -> emu, 0x0A after frame consumed)
 */
 package emulator.ui.bridge;
 
@@ -12,6 +29,9 @@ import emulator.ui.*;
 import emulator.ui.swt.Property;
 
 import java.io.*;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
@@ -24,11 +44,16 @@ public class BridgeFrontend implements IEmulatorFrontend {
 	public final MappedByteBuffer frameBuffer;
 	private final FileChannel bufferChannel;
 	public final BufferedReader inputpipe;
-	public final FileOutputStream statepipe;
-	public final FileOutputStream readypipe;
-	public final FileInputStream readpipe;
+	// Was FileOutputStream / FileInputStream. Widened to generic streams so TCP
+	// sockets can back them; all callers only use write(int)/write(byte[])/read()/close().
+	public final OutputStream statepipe;
+	public final OutputStream readypipe;
+	public final InputStream readpipe;
 
 	final Object stateWriteLock = new Object();
+
+	private final ServerSocket serverSocket;
+	private Socket inputSock, stateSock, readySock, readSock;
 
 	private final BridgeOutput screen;
 	private final Property iproperty = new Property();
@@ -42,35 +67,76 @@ public class BridgeFrontend implements IEmulatorFrontend {
 
 	private static int commandsCounter = 1;
 
+	/** Wrapper that flushes after every write: TCP has no implicit flush like a file write. */
+	private static final class FlushingOutputStream extends OutputStream {
+		private final OutputStream out;
+		FlushingOutputStream(OutputStream out) { this.out = out; }
+		@Override public void write(int b) throws IOException { out.write(b); out.flush(); }
+		@Override public void write(byte[] b) throws IOException { out.write(b); out.flush(); }
+		@Override public void write(byte[] b, int off, int len) throws IOException { out.write(b, off, len); out.flush(); }
+		@Override public void flush() throws IOException { out.flush(); }
+		@Override public void close() throws IOException { out.close(); }
+	}
+
 	public BridgeFrontend(String path, int w, int h) {
-		if (!new File(path + "inputpipe").exists() || !new File(path + "statepipe").exists() || !new File(path + "readypipe").exists() || !new File(path + "readpipe").exists()) {
-			System.out.println("Pipes are missing!");
-			System.exit(21);
-		}
+		String dir = System.getProperty("kem.bridge.dir",
+				System.getProperty("java.io.tmpdir") + "/kem/");
+		if (!dir.endsWith("/") && !dir.endsWith("\\")) dir += "/";
+		int port = Integer.getInteger("kem.bridge.port", 28731);
 
-		MappedByteBuffer _buffer = null;
-		FileChannel _bufferChannel = null;
-		BufferedReader _inputpipe = null;
-		FileOutputStream _statepipe = null;
-		FileOutputStream _readypipe = null;
-		FileInputStream _readpipe = null;
-
+		MappedByteBuffer _buffer;
+		FileChannel _bufferChannel;
 		try {
-			// order is important, check the documentation!
-			_bufferChannel = new RandomAccessFile(path + "screen", "rw").getChannel();
+			File screenFile = new File(dir + "screen");
+			File parent = screenFile.getParentFile();
+			if (parent != null && !parent.exists()) parent.mkdirs();
+			_bufferChannel = new RandomAccessFile(screenFile, "rw").getChannel();
 			_buffer = _bufferChannel.map(FileChannel.MapMode.READ_WRITE, 0, 4L * w * h);
 		} catch (IOException e) {
 			e.printStackTrace();
 			System.exit(24);
+			return;
 		}
+
+		BufferedReader _inputpipe = null;
+		OutputStream _statepipe = null;
+		OutputStream _readypipe = null;
+		InputStream _readpipe = null;
+		ServerSocket _server;
 		try {
-			_inputpipe = new BufferedReader(new FileReader(path + "inputpipe"));
-			_statepipe = new FileOutputStream(path + "statepipe");
-			_readypipe = new FileOutputStream(path + "readypipe");
-			_readpipe = new FileInputStream(path + "readpipe");
+			_server = new ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"));
+			System.out.println("[bridge] TCP listening on 127.0.0.1:" + port);
+			for (int i = 0; i < 4; i++) {
+				Socket s = _server.accept();
+				s.setTcpNoDelay(true);
+				int ch = s.getInputStream().read();
+				switch (ch) {
+					case 'I':
+						inputSock = s;
+						_inputpipe = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+						break;
+					case 'S':
+						stateSock = s;
+						_statepipe = new FlushingOutputStream(s.getOutputStream());
+						break;
+					case 'R':
+						readySock = s;
+						_readypipe = new FlushingOutputStream(s.getOutputStream());
+						break;
+					case 'D':
+						readSock = s;
+						_readpipe = s.getInputStream();
+						break;
+					default:
+						System.out.println("[bridge] unknown channel id: " + ch);
+						System.exit(22);
+				}
+			}
+			System.out.println("[bridge] all 4 channels connected");
 		} catch (IOException e) {
 			e.printStackTrace();
 			System.exit(22);
+			return;
 		}
 
 		frameBuffer = _buffer;
@@ -79,15 +145,13 @@ public class BridgeFrontend implements IEmulatorFrontend {
 		statepipe = _statepipe;
 		readypipe = _readypipe;
 		readpipe = _readpipe;
+		serverSocket = _server;
 
 		screen = new BridgeOutput(this, w, h);
 	}
 
 	/**
-	 * Sends data to client via "state" FIFO. See documentation for more info.
-	 *
-	 * @param type Packet type.
-	 * @param blob Data to send.
+	 * Sends data to client via the "state" channel. See documentation for more info.
 	 */
 	public void sendToState(char type, byte[] blob) {
 		System.out.println("Sending packet " + type + " to state pipe");
@@ -139,7 +203,6 @@ public class BridgeFrontend implements IEmulatorFrontend {
 			}
 		}
 	}
-
 
 	@Override
 	public IMessage getMessage() {
@@ -249,10 +312,11 @@ public class BridgeFrontend implements IEmulatorFrontend {
 	public void dispose() {
 		try {
 			bufferChannel.close();
-			readypipe.close();
-			statepipe.close();
-			readpipe.close();
-			inputpipe.close();
+			if (serverSocket != null) serverSocket.close();
+			if (inputSock != null) inputSock.close();
+			if (stateSock != null) stateSock.close();
+			if (readySock != null) readySock.close();
+			if (readSock != null) readSock.close();
 		} catch (IOException e) {
 			e.printStackTrace();
 		}
