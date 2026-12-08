@@ -116,7 +116,11 @@ public class BridgeFrontend implements IEmulatorFrontend {
 			meta.append("width=").append(w).append('\n');
 			meta.append("height=").append(h).append('\n');
 			meta.append("bpp=32\n");
-			meta.append("format=RGBA8888\n");
+			// BridgeOutput.sendBuffer() does frameBuffer.putInt(argbPixel), i.e. the
+			// bytes on disk are A,R,G,B - NOT RGBA. Clients must swizzle before
+			// handing the buffer to an image API, otherwise R gets painted with the
+			// 255 alpha byte and everything looks bleached.
+			meta.append("format=ARGB8888\n");
 			meta.append("stride=").append(w).append('\n');
 			try (PrintWriter pw = new PrintWriter(dir + "screen.meta", "UTF-8")) {
 				pw.print(meta.toString());
