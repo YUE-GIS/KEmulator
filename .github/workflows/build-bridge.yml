@@ -42,8 +42,11 @@ jobs:
           CP=$(find lib home -name '*.jar' -printf '%p:' | sed 's/:$//')
           # 3D API modules: m3g_lwjgl -> javax.microedition.m3g,
           # micro3d_dll -> com.mascotcapsule.micro3d.v3
+          # x64/src/main -> emulator.EmulatorPlatform (the concrete platform class
+          # loaded by Class.forName in Emulator.main; WITHOUT IT the emulator dies
+          # with "Platform class not found" before bridge ever listens).
           find src/main src/media src/midp src/nnapi src/nokia src/oem src/3d \
-               m3g_lwjgl/src micro3d_dll/src \
+               m3g_lwjgl/src micro3d_dll/src x64/src/main \
                -name '*.java' > build/sources.txt
           echo "Compiling $(wc -l < build/sources.txt) java files"
           javac -encoding UTF-8 -cp "$CP" \
@@ -56,6 +59,12 @@ jobs:
           for c in BridgeFrontend BridgeInput BridgeOutput BridgeLog; do
             test -f "build/classes/emulator/ui/bridge/$c.class" || { echo "missing $c.class"; exit 1; }
           done
+
+      - name: Verify platform class compiled (P0)
+        run: |
+          test -f build/classes/emulator/EmulatorPlatform.class || { echo "FATAL: EmulatorPlatform.class missing - emulator will die with 'Platform class not found'"; exit 1; }
+          javap -classpath build/classes emulator.EmulatorPlatform | head -5
+          echo "Platform class OK"
 
       - name: Package jar with bridge classes
         run: |
