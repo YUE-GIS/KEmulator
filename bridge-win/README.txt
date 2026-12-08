@@ -41,6 +41,13 @@ Python API (import bridge_client):
   pkts = c.get_packets()         # state events: (type_char, payload)
   c.stop()
 
+Step-by-step capture for the 88-map comparison (recommended):
+  python capture_maps.py gwxj3.jar --java <JRE8>\bin\java.exe \
+      --device SonyEricssonK800 --rms <save> --out shots --record plan.json
+  Then at the ">" prompt: k -6 (left softkey), w 30 (settle), s s00_岩窟底穴, ...
+  Every shot is taken from a fully rendered frame, so two runs of the same plan
+  produce identical pixels. --record writes the plan, --plan replays it.
+
 Channels (loopback TCP, 1-byte id on connect):
   I=input(client->emu)  S=state(emu->client)  R=ready(emu->client)  D=read(client->emu)
 Framebuffer: <bridge-dir>\screen, W*H*4 RGBA8888; geometry in screen.meta.
