@@ -83,8 +83,11 @@ jobs:
           cp capture_maps.py build/runtime/
           cp bridge-win/run_capture.bat build/runtime/
           cp bridge-win/README.txt build/runtime/README.txt
+          # UILocale reads <install>/lang/en.txt at startup; without it the
+          # emulator logs a FileNotFoundException before the bridge opens.
+          cp -r home/lang build/runtime/lang
           echo "Staged runtime files"
-          ls -la build/runtime/
+          ls -la build/runtime/ build/runtime/lang/
 
       - name: Verify jar has bridge classes
         run: |
