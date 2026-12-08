@@ -324,9 +324,18 @@ public final class Property implements IProperty, SelectionListener {
 			this.monospaceFont = properties.getProperty("MonospacedFont", null);
 			if (defaultFont == null) {
 				String systemName = pickFont(false);
-				Font systemFont = Display.getDefault().getSystemFont();
-				if (systemFont != null && systemFont.getFontData().length > 0)
-					systemName = systemFont.getFontData()[0].getName();
+				// Display.getDefault() creates a real SWT display; in bridge mode there is
+				// none, and the throw would again abort loadProperties().
+				try {
+					Display defaultDisplay = Display.getDefault();
+					if (defaultDisplay != null) {
+						Font systemFont = defaultDisplay.getSystemFont();
+						if (systemFont != null && systemFont.getFontData().length > 0)
+							systemName = systemFont.getFontData()[0].getName();
+					}
+				} catch (Throwable ignored) {
+					// keep the family picked above
+				}
 				defaultFont = systemName;
 			}
 			if (monospaceFont == null) {
@@ -537,6 +546,32 @@ public final class Property implements IProperty, SelectionListener {
 	private String pickFont(boolean monospace) {
 		String res = "Arial";
 		final ArrayList<String> list = new ArrayList<>();
+
+		// The bridge frontend deliberately runs without an SWT Display. Asking
+		// Display.getCurrent() here throws, loadProperties() then aborts halfway and
+		// the MIDlet is left with a nameless font: every Chinese caption renders as a
+		// box, and on a ja-JP host the fallback family has no simplified glyphs at all.
+		// Fall back to AWT's font list, which works headless.
+		if (System.getProperty("kem.bridge.port") != null
+				|| System.getProperty("kem.bridge.dir") != null) {
+			final String[] awtNames = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+					.getAvailableFontFamilyNames();
+			for (String awtName : awtNames) {
+				if (!awtName.startsWith("@")) list.add(awtName);
+			}
+			if (monospace) {
+				for (String c : new String[]{"Consolas", "Cascadia Mono", "DejaVu Sans Mono", "Courier New"}) {
+					if (list.contains(c)) return c;
+				}
+				return res;
+			}
+			// Prefer a family that actually carries CJK glyphs.
+			for (String c : new String[]{"Microsoft YaHei", "SimSun", "Noto Sans CJK SC",
+					"PingFang SC", "MS Gothic"}) {
+				if (list.contains(c)) return c;
+			}
+			return res;
+		}
 
 		final FontData[] fontList = Display.getCurrent().getFontList(null, true);
 		for (FontData fontData : fontList) {
