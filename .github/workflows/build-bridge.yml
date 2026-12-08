@@ -1,4 +1,4 @@
-name: Build KEmulator with bridge frontend
+name: Build KEmulator bridge (TCP, Windows-native)
 
 on:
   push:
@@ -20,6 +20,16 @@ jobs:
           distribution: 'temurin'
           java-version: '8'
 
+      - name: Install TCP bridge frontend
+        run: |
+          # Replace the POSIX-FIFO BridgeFrontend with the TCP variant so the
+          # bridge frontend runs on Windows without WSL. All other bridge
+          # classes are unchanged.
+          test -f bridge-win/BridgeFrontend.java || { echo "TCP BridgeFrontend missing"; exit 1; }
+          cp bridge-win/BridgeFrontend.java src/main/emulator/ui/bridge/BridgeFrontend.java
+          echo "Installed TCP BridgeFrontend.java"
+          grep -n "kem.bridge.port" src/main/emulator/ui/bridge/BridgeFrontend.java
+
       - name: Verify bridge sources exist
         run: |
           test -d src/main/emulator/ui/bridge || { echo "bridge sources missing"; exit 1; }
@@ -28,10 +38,10 @@ jobs:
       - name: Compile all source roots
         run: |
           mkdir -p build/classes
-          # lib/ has core deps but only win32 SWT; home/ has Linux/Mac/ARM SWT + lwjgl natives
+          # lib/ has core deps + win32 SWT; home/ has Linux/Mac/ARM SWT + lwjgl natives
           CP=$(find lib home -name '*.jar' -printf '%p:' | sed 's/:$//')
-          # Include the 3D API modules: m3g_lwjgl provides javax.microedition.m3g,
-          # micro3d_dll provides com.mascotcapsule.micro3d.v3
+          # 3D API modules: m3g_lwjgl -> javax.microedition.m3g,
+          # micro3d_dll -> com.mascotcapsule.micro3d.v3
           find src/main src/media src/midp src/nnapi src/nokia src/oem src/3d \
                m3g_lwjgl/src micro3d_dll/src \
                -name '*.java' > build/sources.txt
@@ -43,7 +53,9 @@ jobs:
       - name: Verify bridge classes compiled
         run: |
           ls -la build/classes/emulator/ui/bridge/
-          test -f build/classes/emulator/ui/bridge/BridgeFrontend.class
+          for c in BridgeFrontend BridgeInput BridgeOutput BridgeLog; do
+            test -f "build/classes/emulator/ui/bridge/$c.class" || { echo "missing $c.class"; exit 1; }
+          done
 
       - name: Package jar with bridge classes
         run: |
@@ -56,14 +68,42 @@ jobs:
           cp lib/*.jar build/runtime/ 2>/dev/null || true
           ls -lh build/runtime/
 
-      - name: Stage bridge client
+      - name: Stage runtime files
         run: |
-          cp bridge_client.py build/runtime/ 2>/dev/null || true
+          cp bridge_client.py build/runtime/
+          cat > build/runtime/README.txt <<'EOF'
+KEmulator nnmod - TCP bridge build (Windows-native, no WSL)
 
-      - name: Upload bridge jar
+Run (use JRE 8; JRE 17-21 may work but 8 is safest):
+  "C:\Program Files\Java\jre1.8.0_351\bin\java.exe" ^
+    -Dkem.bridge.port=28731 -Dkem.bridge.dir=C:\temp\kem ^
+    -cp "KEmulator-bridge.jar;lib\*" emulator.Emulator -bridge -jar game.jar
+
+Or let the client launch it for you:
+  python bridge_client.py game.jar ^
+    --java "C:\Program Files\Java\jre1.8.0_351\bin\java.exe" ^
+    --emu-jar KEmulator-bridge.jar --snapshot frame.png
+
+Client protocol helpers: key('D',-6), tap(0,'D',x,y), command(id),
+permission(id), xray(True). Control via the returned BridgeClient object.
+
+Ports/channels (all loopback TCP, announced by 1 byte):
+  I = input (client->emu), S = state (emu->client),
+  R = ready (emu->client), D = read (client->emu)
+Framebuffer: <kem.bridge.dir>\screen, W*H*4 RGBA8888.
+EOF
+          echo "Staged runtime files"
+          ls -la build/runtime/
+
+      - name: Verify jar has bridge classes
+        run: |
+          unzip -l build/KEmulator-bridge.jar | grep 'emulator/ui/bridge' | head -10
+          unzip -l build/KEmulator-bridge.jar | grep -c 'BridgeFrontend.class' | grep -q 1
+
+      - name: Upload bridge build
         uses: actions/upload-artifact@v4
         with:
-          name: KEmulator-bridge
+          name: KEmulator-bridge-Windows
           path: |
             build/KEmulator-bridge.jar
             build/runtime/
