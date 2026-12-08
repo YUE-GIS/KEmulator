@@ -56,6 +56,29 @@ def tap(pointer: int, state: str, x: int, y: int) -> bytes:
     return f"T {pointer} {state} {x} {y}\n".encode("ascii")
 
 
+# Named keys -> J2ME keycodes. EventQueue.processInputEvent feeds the value
+# straight into Canvas._invokeKeyPressed(), so it must be a J2ME keycode
+# (Canvas.UP=-1 ... FIRE=-5), not a KEmulator device-key index.
+# This title is softkey-driven: lsk/rsk navigate, FIRE does nothing.
+KEY_NAMES = {
+    "lsk": -6, "soft1": -6, "softleft": -6, "menu": -6, "s1": -6,
+    "rsk": -7, "soft2": -7, "softright": -7, "s2": -7,
+    "up": -1, "down": -2, "left": -3, "right": -4,
+    "fire": -5, "ok": -5, "select": -5, "center": -5, "middle": -5,
+    "*": 42, "#": 35,
+}
+for _d in "0123456789":
+    KEY_NAMES[_d] = ord(_d)
+
+
+def parse_key_names(spec: str) -> int:
+    """'lsk' -> -6 (J2ME keycode), '5' -> 53, '-6' -> -6."""
+    key = spec.strip().lower()
+    if key in KEY_NAMES:
+        return KEY_NAMES[key]
+    return int(key)
+
+
 def command(cmd_id: int) -> bytes:
     return f"C {cmd_id}\n".encode("ascii")
 
@@ -83,7 +106,10 @@ class BridgeClient:
                  device: str | None = None,
                  manual_frames: bool = False,
                  connect_timeout: float = 20.0,
-                 log_file: str | None = None):
+                 log_file: str | None = None,
+                 font: str = "Microsoft YaHei",
+                 mono_font: str = "Consolas",
+                 encoding: str = "GBK"):
         self.jar = Path(jar).resolve()
         self.java = java
         self.emu_jar = Path(emu_jar).resolve()
@@ -96,6 +122,9 @@ class BridgeClient:
         self.manual_frames = manual_frames
         self.connect_timeout = connect_timeout
         self.log_file = Path(log_file).resolve() if log_file else None
+        self.font = font
+        self.mono_font = mono_font
+        self.encoding = encoding
         self.d = Path(bridge_dir).resolve() if bridge_dir else (Path(tempfile.gettempdir()) / "kem")
 
         self.proc = None
@@ -137,8 +166,17 @@ class BridgeClient:
                     lines[k.strip()] = v.strip()
         # Fixed frame rate for reproducible captures (0/120 = unlimited).
         lines["FrameRate"] = "30"
+        # Without DefaultFont the emulator asks SWT's Display for the system font,
+        # which does not exist in bridge mode (NPE) and, on a non-Chinese locale,
+        # falls back to a font with no CJK glyphs - every Chinese glyph renders as
+        # a box. Pin an explicit family so the output does not depend on locale.
+        if self.font:
+            lines["DefaultFont"] = self.font
+        if self.mono_font:
+            lines["MonospacedFont"] = self.mono_font
         if self.device:
-            lines["Device"] = self.device
+            # Property/AppSettings read "DevicePreset"; "Device" is silently ignored.
+            lines["DevicePreset"] = self.device
         if self.rms_dir:
             self.rms_dir.mkdir(parents=True, exist_ok=True)
             lines["RMSFolder"] = str(self.rms_dir)
@@ -227,6 +265,13 @@ class BridgeClient:
         cmd = [self.java,
                f"-Dkem.bridge.port={self.port}",
                f"-Dkem.bridge.dir={self.d}"]
+        # file.encoding is the charset used by new String(byte[]) inside the MIDlet.
+        # These JARs are GBK-era Chinese builds: on a ja-JP/other locale the JVM
+        # defaults to a different charset, every caption decodes to mojibake and the
+        # missing glyphs show up as boxes. It must be set at launch - it is read-only
+        # once the VM is up.
+        if self.encoding:
+            cmd.append(f"-Dfile.encoding={self.encoding}")
         if self.rms_dir:
             cmd.append(f"-Dkem.bridge.rms={self.rms_dir}")
         cmd += ["-cp", cp, "emulator.Emulator", "-bridge"]
@@ -317,6 +362,21 @@ class BridgeClient:
     # ---------- input ----------
     def send(self, data: bytes):
         self.fin.sendall(data)
+
+    def tap_key(self, code: int, hold: int = 4, settle: int | None = None):
+        """Press and release one key, advancing frames across both edges.
+
+        The MIDlet only sees input on frame boundaries, so down and up must be
+        separated by real frames - otherwise the pair collapses into one tick and
+        the key is dropped. In manual mode wait_frames() also acks each frame,
+        which is what lets the emulator keep rendering.
+        """
+        if settle is None:
+            settle = hold
+        self.send(key("D", code))
+        self.wait_frames(hold)
+        self.send(key("U", code))
+        self.wait_frames(settle)
 
     # ---------- state ----------
     def get_packets(self):
@@ -432,6 +492,21 @@ def main():
     ap.add_argument("--device", help="device preset (e.g. SonyEricssonK800)")
     ap.add_argument("--manual-frames", action="store_true",
                     help="deterministic mode: only read_frame()/wait_frames consume frames")
+    ap.add_argument("--boot-frames", type=int, default=60,
+                    help="frames to render after launch before the first key (default 60)")
+    ap.add_argument("--keys", default=None,
+                    help="comma separated keys sent after boot. Names: "
+                         "lsk/rsk/up/down/left/right/fire/0-9 (this title is "
+                         "softkey-driven, fire does nothing), or raw J2ME keycodes. "
+                         "Append :N to hold for N frames, e.g. \"lsk:8,rsk\"")
+    ap.add_argument("--key-frames", type=int, default=4,
+                    help="frames held/released per key (default 4)")
+    ap.add_argument("--encoding", default="GBK",
+                    help="JVM file.encoding for the MIDlet (GBK for Chinese J2ME games; "
+                         "use UTF-8 or '' if captions come out garbled)")
+    ap.add_argument("--font", default="Microsoft YaHei",
+                    help="DefaultFont for the emulator; must contain CJK glyphs "
+                         "(default Microsoft YaHei). Use --font '' to let it autodetect.")
     ap.add_argument("--wait-frames", type=int, default=0,
                     help="block until N frames rendered before snapshot")
     ap.add_argument("--snapshot", help="save captured frame to this PNG path")
@@ -443,9 +518,22 @@ def main():
                      width=args.width, height=args.height, workdir=args.workdir,
                      port=args.port, bridge_dir=args.bridge_dir, rms_dir=args.rms_dir,
                      jad=args.jad, device=args.device, manual_frames=args.manual_frames,
-                     log_file=args.log_file)
+                     log_file=args.log_file, font=args.font,
+                     encoding=args.encoding)
     try:
         c.start()
+        if args.boot_frames:
+            c.wait_frames(args.boot_frames, timeout=120)
+        if args.keys:
+            for spec in args.keys.split(","):
+                spec = spec.strip()
+                if not spec:
+                    continue
+                code_s, _, hold_s = spec.partition(":")
+                code = parse_key_names(code_s)
+                hold = int(hold_s) if hold_s.strip() else args.key_frames
+                print(f"[bridge] key {code_s}={code} (hold {hold})", file=sys.stderr)
+                c.tap_key(code, hold, args.key_frames)
         if args.wait_frames:
             c.wait_frames(args.wait_frames, timeout=60)
         print(f"[bridge] frames={c.frames} packets={[t for t,_ in c.get_packets()]}",
