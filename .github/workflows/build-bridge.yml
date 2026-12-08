@@ -75,6 +75,10 @@ jobs:
           mkdir -p build/runtime
           cp build/KEmulator-bridge.jar build/runtime/
           cp lib/*.jar build/runtime/ 2>/dev/null || true
+          # lib/ ships an SWT *sources* jar (no .class files) - useless at runtime.
+          # The real one lives in home/ split per platform.
+          rm -f build/runtime/*.source_*.jar
+          cp home/swt-win32-x86_64.jar build/runtime/swt-win32.jar
           ls -lh build/runtime/
 
       - name: Stage runtime files
