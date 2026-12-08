@@ -616,14 +616,18 @@ public class Emulator implements Runnable {
 				}
 			}
 
-			// Restart with additional arguments required for specific os or java version
-			if (!(forked || AppSettings.uei) && (librariesException != null || Utils.macos || Utils.isJava9())) {
+			// Restart with additional arguments required for specific os or java version.
+			// In bridge mode there is no UI back-end to switch and no parent window to
+			// re-attach: a fork here only hides the real failure behind a silent
+			// "parent exited with 0" while the child owns the bridge port.
+			if (!bridge && !(forked || AppSettings.uei) && (librariesException != null || Utils.macos || Utils.isJava9())) {
 				loadGame(null, false);
 				return;
 			}
 			if (librariesException != null) {
 				librariesException.printStackTrace();
-				JOptionPane.showMessageDialog(new JPanel(), "Failed to load libraries: " + librariesException.getMessage());
+				if (!bridge)
+					JOptionPane.showMessageDialog(new JPanel(), "Failed to load libraries: " + librariesException.getMessage());
 				System.exit(1);
 				return;
 			}
