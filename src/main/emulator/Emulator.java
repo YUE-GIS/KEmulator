@@ -67,6 +67,8 @@ public class Emulator implements Runnable {
 	public static boolean doja;
 
 	static int startWidth, startHeight;
+	/** -device &lt;preset&gt;: applied after settings are loaded, before the screen is sized. */
+	static String startDevice;
 
 	public static ZipFile midletJar;
 	public static final Object jarFileLock = new Object();
@@ -718,6 +720,11 @@ public class Emulator implements Runnable {
 			if (AppSettings.load(false) == 0) {
 				Emulator.emulatorimpl.openAppSettings(true);
 			}
+			// -device overrides whatever settings.xml remembered, so a per-model JAR
+			// can be booted against the device profile it was built for.
+			if (startDevice != null && startDevice.length() > 0) {
+				AppSettings.devicePreset = startDevice;
+			}
 			tryToSetDevice();
 			Emulator.emulatorimpl.getScreen().initScreen(AppSettings.screenWidth, AppSettings.screenHeight);
 			Emulator.emulatorimpl.getScreen().setWindowIcon(inputStream);
@@ -895,6 +902,8 @@ public class Emulator implements Runnable {
 					AppSettings.fontMediumSize = Integer.parseInt(value);
 				} else if (key.equalsIgnoreCase("fontlarge")) {
 					AppSettings.fontLargeSize = Integer.parseInt(value);
+				} else if (key.equalsIgnoreCase("device")) {
+					startDevice = value;
 				} else if (key.equalsIgnoreCase("screen")) {
 					String[] size = value.split("x");
 					if (size.length == 2 && Integer.parseInt(size[0]) > 0 && Integer.parseInt(size[1]) > 0) {
@@ -1178,6 +1187,10 @@ public class Emulator implements Runnable {
 			cmd.add("-bridge");
 			cmd.add("-screen");
 			cmd.add(startWidth + "x" + startHeight);
+			if (startDevice != null && startDevice.length() > 0) {
+				cmd.add("-device");
+				cmd.add(startDevice);
+			}
 		}
 
 		cmd.add(engine2d == 0 ? "-swt" : "-awt");
