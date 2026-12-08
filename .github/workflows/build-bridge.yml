@@ -66,6 +66,17 @@ jobs:
           javap -classpath build/classes emulator.EmulatorPlatform | head -5
           echo "Platform class OK"
 
+      - name: Stage bundled resources
+        run: |
+          # These are loaded with Emulator.class.getResourceAsStream("/res/..."),
+          # i.e. they must live INSIDE the jar. Missing presets.xml leaves the
+          # device table empty and setPreset() NPEs on a null default preset.
+          mkdir -p build/classes/res
+          cp -r src/res/res/* build/classes/res/
+          cp -r src/res/shaders build/classes/res/shaders
+          ls build/classes/res/
+          test -f build/classes/res/presets.xml || { echo "presets.xml missing"; exit 1; }
+
       - name: Package jar with bridge classes
         run: |
           cp src/main/META-INF/MANIFEST.MF build/MANIFEST.MF
