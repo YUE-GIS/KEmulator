@@ -1,0 +1,70 @@
+name: Build KEmulator with bridge frontend
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '8'
+
+      - name: Verify bridge sources exist
+        run: |
+          test -d src/main/emulator/ui/bridge || { echo "bridge sources missing"; exit 1; }
+          ls -la src/main/emulator/ui/bridge/
+
+      - name: Compile all source roots
+        run: |
+          mkdir -p build/classes
+          # lib/ has core deps but only win32 SWT; home/ has Linux/Mac/ARM SWT + lwjgl natives
+          CP=$(find lib home -name '*.jar' -printf '%p:' | sed 's/:$//')
+          # Include the 3D API modules: m3g_lwjgl provides javax.microedition.m3g,
+          # micro3d_dll provides com.mascotcapsule.micro3d.v3
+          find src/main src/media src/midp src/nnapi src/nokia src/oem src/3d \
+               m3g_lwjgl/src micro3d_dll/src \
+               -name '*.java' > build/sources.txt
+          echo "Compiling $(wc -l < build/sources.txt) java files"
+          javac -encoding UTF-8 -cp "$CP" \
+                -d build/classes @build/sources.txt 2>&1 | tee build/javac.log
+          test ${PIPESTATUS[0]} -eq 0 || { echo "javac failed"; exit 1; }
+
+      - name: Verify bridge classes compiled
+        run: |
+          ls -la build/classes/emulator/ui/bridge/
+          test -f build/classes/emulator/ui/bridge/BridgeFrontend.class
+
+      - name: Package jar with bridge classes
+        run: |
+          cp src/main/META-INF/MANIFEST.MF build/MANIFEST.MF
+          cd build/classes
+          jar cfm ../KEmulator-bridge.jar ../MANIFEST.MF .
+          cd ../..
+          mkdir -p build/runtime
+          cp build/KEmulator-bridge.jar build/runtime/
+          cp lib/*.jar build/runtime/ 2>/dev/null || true
+          ls -lh build/runtime/
+
+      - name: Stage bridge client
+        run: |
+          cp bridge_client.py build/runtime/ 2>/dev/null || true
+
+      - name: Upload bridge jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: KEmulator-bridge
+          path: |
+            build/KEmulator-bridge.jar
+            build/runtime/
+          retention-days: 90
