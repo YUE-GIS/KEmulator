@@ -35,7 +35,7 @@ import sys
 import time
 from pathlib import Path
 
-from bridge_client import BridgeClient, BridgeError, key, tap
+from bridge_client import BridgeClient, BridgeError, key, tap, parse_key_names
 
 DEFAULT_SETTLE = 10
 
@@ -127,11 +127,11 @@ def interactive(sess: Session):
             if cmd == "q":
                 return
             if cmd == "k":
-                sess.press(int(args[0]))
+                sess.press(parse_key_names(args[0]))
             elif cmd == "d":
-                sess.c.send(key("D", int(args[0])))
+                sess.c.send(key("D", parse_key_names(args[0])))
             elif cmd == "u":
-                sess.c.send(key("U", int(args[0])))
+                sess.c.send(key("U", parse_key_names(args[0])))
             elif cmd == "t":
                 sess.tap(int(args[0]), int(args[1]))
             elif cmd == "w":
