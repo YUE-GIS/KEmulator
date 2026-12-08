@@ -81,6 +81,7 @@ jobs:
         run: |
           cp bridge_client.py build/runtime/
           cp capture_maps.py build/runtime/
+          cp bridge-win/run_capture.bat build/runtime/
           cp bridge-win/README.txt build/runtime/README.txt
           echo "Staged runtime files"
           ls -la build/runtime/
