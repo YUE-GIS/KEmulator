@@ -981,6 +981,17 @@ public class Emulator implements Runnable {
 	}
 
 	private static boolean checkIsPortable() {
+		// Bridge runs are self-contained by definition: property.txt sits next to the
+		// jar and the save directory is passed as -Dkem.bridge.rms. Probing HKLM here
+		// would (a) make startup depend on whether KEmulator happens to be installed
+		// on this machine and (b) spawn `reg.exe` from a static initialiser, i.e.
+		// before main() and before any logging exists - a failure there is invisible
+		// and looks like a silent exit.
+		if (System.getProperty("kem.bridge.port") != null
+				|| System.getProperty("kem.bridge.dir") != null
+				|| System.getProperty("kem.bridge.rms") != null) {
+			return true;
+		}
 		String path = getAbsoluteFile();
 		// if kemu jar is read-only, it's probably somewhere in system folders.
 		if (Files.exists(Paths.get(path)) && !Files.isWritable(Paths.get(path)))
