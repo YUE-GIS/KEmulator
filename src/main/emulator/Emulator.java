@@ -614,6 +614,12 @@ public class Emulator implements Runnable {
 					AppSettings.uei = true;
 					continue;
 				}
+				// Must be known BEFORE the frontend is chosen (parseLaunchArgs runs later),
+				// otherwise -bridge is ignored and the SWT UI is started instead.
+				if ("-bridge".equals(s)) {
+					bridge = true;
+					continue;
+				}
 			}
 
 			// Restart with additional arguments required for specific os or java version.
