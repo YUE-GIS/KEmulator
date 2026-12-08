@@ -84,6 +84,21 @@ public class BridgeFrontend implements IEmulatorFrontend {
 		if (!dir.endsWith("/") && !dir.endsWith("\\")) dir += "/";
 		int port = Integer.getInteger("kem.bridge.port", 28731);
 
+		// P3: allow the client to point RMS at a prepared save directory.
+		// Property.rmsFolder is private; set it reflectively so Property itself
+		// needs no changes. RecordStore reads getRmsFolderPath() at init.
+		String rms = System.getProperty("kem.bridge.rms");
+		if (rms != null && !rms.isEmpty()) {
+			try {
+				java.lang.reflect.Field f = Property.class.getDeclaredField("rmsFolder");
+				f.setAccessible(true);
+				f.set(iproperty, rms);
+				System.out.println("[bridge] RMS folder -> " + rms);
+			} catch (Throwable t) {
+				System.out.println("[bridge] WARN failed to set RMS folder: " + t);
+			}
+		}
+
 		// Initialize to null so Java's definite-assignment analysis accepts the
 		// final fields below (System.exit in catch is not treated as terminal).
 		MappedByteBuffer _buffer = null;
@@ -94,6 +109,18 @@ public class BridgeFrontend implements IEmulatorFrontend {
 			if (parent != null && !parent.exists()) parent.mkdirs();
 			_bufferChannel = new RandomAccessFile(screenFile, "rw").getChannel();
 			_buffer = _bufferChannel.map(FileChannel.MapMode.READ_WRITE, 0, 4L * w * h);
+
+			// P5: publish authoritative framebuffer geometry as seen by the emulator.
+			// The client reads this instead of guessing W*H.
+			StringBuilder meta = new StringBuilder();
+			meta.append("width=").append(w).append('\n');
+			meta.append("height=").append(h).append('\n');
+			meta.append("bpp=32\n");
+			meta.append("format=RGBA8888\n");
+			meta.append("stride=").append(w).append('\n');
+			try (PrintWriter pw = new PrintWriter(dir + "screen.meta", "UTF-8")) {
+				pw.print(meta.toString());
+			}
 		} catch (IOException e) {
 			e.printStackTrace();
 			System.exit(24);
