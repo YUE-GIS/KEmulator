@@ -156,6 +156,32 @@ class BridgeClient:
             return "\n".join(self._log_tail[-n:])
 
     # ---------- setup ----------
+    @staticmethod
+    def _prop_unescape(s: str) -> str:
+        out = []
+        i = 0
+        while i < len(s):
+            c = s[i]
+            if c == "\\" and i + 1 < len(s):
+                n = s[i + 1]
+                out.append({"t": "\t", "n": "\n", "r": "\r", "f": "\f"}.get(n, n))
+                i += 2
+            else:
+                out.append(c)
+                i += 1
+        return "".join(out)
+
+    @staticmethod
+    def _prop_escape(s: str) -> str:
+        # property.txt is a java.util.Properties file: backslash starts an escape
+        # sequence, so "E:\test\..." is read back as "E:<TAB>est...". Windows paths
+        # must be written with doubled separators or the emulator looks for a
+        # directory that does not exist and RecordStore.openRecordStore() throws.
+        return (s.replace("\\", "\\\\")
+                 .replace("\t", "\\t")
+                 .replace("\n", "\\n")
+                 .replace("\r", "\\r"))
+
     def _write_property(self):
         """Write property.txt so the emulator picks device / FPS / RMS folder."""
         lines = {}
@@ -163,7 +189,7 @@ class BridgeClient:
             for ln in self._property_path.read_text(encoding="utf-8", errors="replace").splitlines():
                 if "=" in ln:
                     k, v = ln.split("=", 1)
-                    lines[k.strip()] = v.strip()
+                    lines[k.strip()] = self._prop_unescape(v.strip())
         # Fixed frame rate for reproducible captures (0/120 = unlimited).
         lines["FrameRate"] = "30"
         # Without DefaultFont the emulator asks SWT's Display for the system font,
@@ -182,7 +208,8 @@ class BridgeClient:
             lines["RMSFolder"] = str(self.rms_dir)
         try:
             self._property_path.write_text(
-                "\n".join(f"{k}={v}" for k, v in lines.items()) + "\n", encoding="utf-8")
+                "\n".join(f"{k}={self._prop_escape(str(v))}" for k, v in lines.items()) + "\n",
+                encoding="utf-8")
             self._log(f"[bridge] wrote {self._property_path}")
         except OSError as e:
             self._log(f"[bridge] WARN cannot write property.txt: {e}")
@@ -423,7 +450,13 @@ class BridgeClient:
             try:
                 self._ready_q.get(timeout=timeout)
             except queue.Empty:
-                raise BridgeError("timeout waiting for a ready frame")
+                # A dead MIDlet thread shows up here as "no more frames". Attach the
+                # tail of the emulator log, otherwise the real cause (an uncaught
+                # exception inside the game) is invisible.
+                self._drain_output(0.5)
+                tail = "\n".join(self._log_tail[-12:])
+                raise BridgeError("timeout waiting for a ready frame"
+                                  + ("\n--- emulator log ---\n" + tail if tail else ""))
         elif self._frames == 0:
             self.wait_frames(1, timeout)
         raw = self.grab_frame_raw()
