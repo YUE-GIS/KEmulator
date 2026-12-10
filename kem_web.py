@@ -45,13 +45,13 @@ class Backend:
         self.lock = threading.Lock()
         self.tmp = HERE / "_web_frame.png"
 
-    def start(self, jar, java, rms, port):
+    def start(self, jar, java, rms, port, fps=60):
         self.stop()
         self.error = None
         try:
             c = BridgeClient(jar, java=java, workdir=str(HERE),
                              emu_jar=str(HERE / "KEmulator-bridge.jar"),
-                             rms_dir=rms or None, manual_frames=False,
+                             rms_dir=rms or None, manual_frames=False, fps=fps,
                              port=int(port))
             c.start()
             with self.lock:
@@ -61,9 +61,9 @@ class Backend:
             self.error = str(e)
             return False
 
-    def load_save(self, jar, java, rms, port):
+    def load_save(self, jar, java, rms, port, fps=60):
         """Boot with a save dir and drive the menu: dismiss sound, Continue, confirm."""
-        if not self.start(jar, java, rms, port):
+        if not self.start(jar, java, rms, port, fps):
             return False
         def wait_frames(n, timeout=25):
             end = time.time() + timeout
@@ -220,6 +220,7 @@ HTML = r"""<!DOCTYPE html>
   <label>JRE 8 的 java.exe</label><input id="java" value="JAVA_DEFAULT">
   <label>存档目录（留空=新游戏）</label><input id="rms" placeholder="例如 E:\saves\scene07">
   <label>端口</label><input id="port" value="28731">
+  <label>帧率（60 流畅 / 30 更稳截图 / 0 不限）</label><input id="fps" value="60">
   <div class="row"><button onclick="api('/api/start')">启动 / 重启</button><button onclick="api('/api/stop')">停止</button></div>
   <div class="row"><button onclick="api('/api/loadsave')">读取存档并继续</button></div>
   <label>检查点名称（或完整路径）</label><input id="cpname" placeholder="例如 scene07">
@@ -243,7 +244,7 @@ HTML = r"""<!DOCTYPE html>
 <script>
 const params = () => {
  const g = id => encodeURIComponent(document.getElementById(id).value);
- return `jar=${g('jar')}&java=${g('java')}&rms=${g('rms')}&port=${g('port')}`;
+ return `jar=${g('jar')}&java=${g('java')}&rms=${g('rms')}&port=${g('port')}&fps=${g('fps')}`;
 };
 async function api(path){
  const sep = path.includes('?') ? '&' : '?';
@@ -252,16 +253,24 @@ async function api(path){
  refresh();
 }
 function key(name){ fetch('/api/key?name=' + encodeURIComponent(name)); }
-async function refresh(){
- const s = await (await fetch('/api/status')).json();
- document.getElementById('status').innerText =
-   (s.running ? '运行中 · 帧 ' + s.frames : '未启动') + (s.error ? '\n错误: ' + s.error : '');
- if(s.running){
-  const im = document.getElementById('screen');
-  im.src = '/api/frame.png?t=' + Date.now();
- }
+function refreshFrame(){
+ if(!running) return;
+ document.getElementById('screen').src = '/api/frame.png?t=' + Date.now();
 }
-setInterval(refresh, 500); refresh();
+let running = false;
+async function refreshStatus(){
+ try{
+  const s = await (await fetch('/api/status')).json();
+  running = s.running;
+  document.getElementById('status').innerText =
+    (s.running ? '运行中 · 帧 ' + s.frames : '未启动') + (s.error ? '\n错误: ' + s.error : '');
+  if(running) refreshFrame();
+ }catch(e){}
+}
+// status poll is cheap and rare; the frame preview runs much faster so the
+// game doesn't look choppy (the emulator renders ~30fps).
+setInterval(refreshStatus, 500); refreshStatus();
+setInterval(refreshFrame, 80); refreshFrame();
 </script></body></html>"""
 
 
@@ -291,7 +300,8 @@ class Handler(BaseHTTPRequestHandler):
             java = q.get("java", [find_java()])[0]
             rms = q.get("rms", [""])[0]
             port = q.get("port", ["28731"])[0]
-            ok = B.start(jar, java, rms, port)
+            fps = q.get("fps", ["60"])[0]
+            ok = B.start(jar, java, rms, port, int(fps))
             return self._send(("已启动" if ok else "启动失败: " + str(B.error)).encode("utf-8"))
 
         if p == "/api/loadsave":
@@ -299,9 +309,10 @@ class Handler(BaseHTTPRequestHandler):
             java = q.get("java", [find_java()])[0]
             rms = q.get("rms", [""])[0]
             port = q.get("port", ["28731"])[0]
+            fps = q.get("fps", ["60"])[0]
             if not rms:
                 return self._send("请先填写存档目录".encode("utf-8"))
-            ok = B.load_save(jar, java, rms, port)
+            ok = B.load_save(jar, java, rms, port, int(fps))
             return self._send(("已读取存档并继续" if ok else "启动失败: " + str(B.error)).encode("utf-8"))
 
         if p == "/api/warp":
