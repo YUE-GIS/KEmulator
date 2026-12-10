@@ -390,6 +390,15 @@ class BridgeClient:
     def send(self, data: bytes):
         self.fin.sendall(data)
 
+    def save_slot(self, slot: int = 1):
+        """Force the MIDlet to write its current state to a RecordStore slot.
+
+        The emulator interprets 'V' through -Dkem.bridge.save.hook (default p.c),
+        so this works in scenes where the game's own UI offers no save command.
+        """
+        self.send(f"V {int(slot)}\n".encode("ascii"))
+        self.wait_frames(2)
+
     def tap_key(self, code: int, hold: int = 4, settle: int | None = None):
         """Press and release one key, advancing frames across both edges.
 
@@ -590,6 +599,9 @@ def main():
                          "(default Microsoft YaHei). Use --font '' to let it autodetect.")
     ap.add_argument("--wait-frames", type=int, default=0,
                     help="block until N frames rendered before snapshot")
+    ap.add_argument("--save-slot", type=int, default=0,
+                    help="force-save the current game state into RMS slot N "
+                         "(1 or 2); then copy the rms dir for later --rms use")
     ap.add_argument("--snapshot", help="save captured frame to this PNG path")
     ap.add_argument("--log-file", default=None,
                     help="write the emulator's stdout to this file instead of a pipe")
@@ -617,6 +629,8 @@ def main():
                 c.tap_key(code, hold, args.key_frames)
         if args.wait_frames:
             c.wait_frames(args.wait_frames, timeout=60)
+        if args.save_slot:
+            c.save_slot(args.save_slot)
         print(f"[bridge] frames={c.frames} packets={[t for t,_ in c.get_packets()]}",
               file=sys.stderr)
         if args.snapshot:
