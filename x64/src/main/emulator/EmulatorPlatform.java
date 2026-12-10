@@ -60,8 +60,13 @@ public class EmulatorPlatform implements IEmulatorPlatform {
 			} catch (Throwable ignored) {
 			}
 			if (!m3gLoaded) {
-				// TODO
-				addToClassPath("m3g_lwjgl.jar");
+				// A missing optional engine jar must not kill the emulator: the classes
+				// may already be on the classpath (this build compiles m3g_lwjgl/src in).
+				try {
+					addToClassPath("m3g_lwjgl.jar");
+				} catch (RuntimeException e) {
+					System.out.println("[3D] m3g_lwjgl.jar not found - using classes already on the classpath");
+				}
 			}
 		}
 
@@ -78,7 +83,12 @@ public class EmulatorPlatform implements IEmulatorPlatform {
 			} catch (Throwable ignored) {
 			}
 			if (!mascotLoaded) {
-				addToClassPath(Settings.micro3d == 2 ? "micro3d_sw.jar" : "micro3d_gl.jar");
+				String mascotJar = Settings.micro3d == 2 ? "micro3d_sw.jar" : "micro3d_gl.jar";
+				try {
+					addToClassPath(mascotJar);
+				} catch (RuntimeException e) {
+					System.out.println("[3D] " + mascotJar + " not found - using classes already on the classpath");
+				}
 			}
 		}
 	}
