@@ -20,6 +20,7 @@ Interactive commands
   t <x> <y>       pointer tap
   w <n>           settle n frames, no input
   s [name]        save the current frame as PNG
+  save [slot]     force-save the GAME STATE into RMS slot 1/2
   j <path>        run a JSON plan file from here on
   q               quit
 
@@ -140,6 +141,9 @@ def interactive(sess: Session):
                 sess.settle_frames(int(args[0]) if args else None)
             elif cmd == "s":
                 sess.save(args[0] if args else None)
+            elif cmd == "save":
+                sess.c.save_slot(int(args[0]) if args else 1)
+                print(f"[save] forced game state into RMS slot {args[0] if args else 1}", flush=True)
             elif cmd == "j":
                 sess.run_plan(Path(args[0]))
             else:
