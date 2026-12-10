@@ -1,24 +1,47 @@
 @echo off
-rem 双击启动：开一个本地网页控制台，然后用浏览器操作模拟器。
 setlocal
 set HERE=%~dp0
-
 set PY=
-where python >nul 2>nul && set PY=python
-if not defined PY where py >nul 2>nul && set PY=py -3
+
+rem 1. explicit override
+if defined PYTHON set "PY=%PYTHON%"
+
+rem 2. uv-managed python (uv python find prints an absolute path)
 if not defined PY (
-  echo 没找到 Python 3。请安装后重试。
+  for /f "usebackq delims=" %%i in (`uv python find 2^>nul`) do set "PY=%%i"
+)
+
+rem 3. uv run as a fallback
+if not defined PY (
+  where uv >nul 2>nul && set "PY=uv run python"
+)
+
+rem 4. plain python on PATH
+if not defined PY (
+  where python >nul 2>nul && set "PY=python"
+)
+
+rem 5. official python launcher
+if not defined PY (
+  where py >nul 2>nul && set "PY=py -3"
+)
+
+if not defined PY (
+  echo.
+  echo Python 3 not found.
+  echo Set PYTHON to your python.exe path and retry, e.g.
+  echo   set PYTHON=C://path//to//python.exe
+  echo.
   pause
   exit /b 1
 )
 
-echo 正在启动 KEmulator 控制台...
-echo 浏览器会自动打开；如果没有，手动访问 http://localhost:8765
 echo.
-echo 关闭这个窗口 = 停止服务（模拟器也会退出）。
+echo Starting KEmulator console...
+echo Open http://localhost:8765 in your browser.
+echo Close this window to stop the server ^(and the emulator^).
 echo.
-
-rem 延迟开浏览器，等服务先起来
 start "" http://localhost:8765
 %PY% "%HERE%kem_web.py"
+echo.
 pause
