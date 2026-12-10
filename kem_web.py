@@ -260,8 +260,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"KEmulator 控制台: http://localhost:{PORT}")
-    print("关闭此窗口即停止服务（模拟器也会退出）")
+    print(f"KEmulator console: http://localhost:{PORT}")
+    print("Close this window to stop the server and the emulator.")
     try:
         ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
     except KeyboardInterrupt:
