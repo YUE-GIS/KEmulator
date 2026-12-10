@@ -390,6 +390,14 @@ class BridgeClient:
     def send(self, data: bytes):
         self.fin.sendall(data)
 
+    def warp(self, scene: int, x: int = 0, y: int = 0, z: int = 0):
+        """Debug warp to a scene via the game's own p.a(scene,x,y,z).
+
+        Requires the MIDlet to be past the title screen (state initialised).
+        """
+        self.send(f"G {int(scene)} {int(x)} {int(y)} {int(z)}\n".encode("ascii"))
+        self.wait_frames(2)
+
     def save_slot(self, slot: int = 1):
         """Force the MIDlet to write its current state to a RecordStore slot.
 
@@ -599,6 +607,8 @@ def main():
                          "(default Microsoft YaHei). Use --font '' to let it autodetect.")
     ap.add_argument("--wait-frames", type=int, default=0,
                     help="block until N frames rendered before snapshot")
+    ap.add_argument("--warp", default=None,
+                    help="debug warp to a scene: N or N,x,y,z (game must be in-game)")
     ap.add_argument("--save-slot", type=int, default=0,
                     help="force-save the current game state into RMS slot N "
                          "(1 or 2); then copy the rms dir for later --rms use")
@@ -629,6 +639,9 @@ def main():
                 c.tap_key(code, hold, args.key_frames)
         if args.wait_frames:
             c.wait_frames(args.wait_frames, timeout=60)
+        if args.warp:
+            spec = [int(v) for v in args.warp.split(",")]
+            c.warp(*(spec + [0, 0, 0])[0:4])
         if args.save_slot:
             c.save_slot(args.save_slot)
         print(f"[bridge] frames={c.frames} packets={[t for t,_ in c.get_packets()]}",
