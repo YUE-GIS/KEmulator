@@ -10,6 +10,7 @@ import glob
 import io
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -140,6 +141,29 @@ class Backend:
             self.error = str(e)
             return False
 
+    def checkpoint(self, dst):
+        """Copy the RMS dir currently in use into a reusable checkpoint folder.
+
+        A bare name goes under ./checkpoints/<name>; an absolute path is used as-is.
+        """
+        with self.lock:
+            c = self.client
+        src = Path(c.rms_dir) if c and c.rms_dir else (HERE / "rms")
+        if not src.is_dir():
+            return None, "no rms directory yet - save a slot first"
+        target = Path(dst.strip()) if dst and dst.strip() else None
+        if target is None:
+            return None, "empty checkpoint name"
+        if not target.is_absolute():
+            target = HERE / "checkpoints" / target
+        try:
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(src, target)
+            return str(target), None
+        except Exception as e:
+            return None, str(e)
+
     def status(self):
         with self.lock:
             c = self.client
@@ -184,6 +208,8 @@ HTML = r"""<!DOCTYPE html>
   <label>端口</label><input id="port" value="28731">
   <div class="row"><button onclick="api('/api/start')">启动 / 重启</button><button onclick="api('/api/stop')">停止</button></div>
   <div class="row"><button onclick="api('/api/loadsave')">读取存档并继续</button></div>
+  <label>检查点名称（或完整路径）</label><input id="cpname" placeholder="例如 scene07">
+  <div class="row"><button onclick="api('/api/checkpoint?name=' + encodeURIComponent(document.getElementById('cpname').value))">保存为检查点</button></div>
   <div class="row"><button onclick="api('/api/shot')">截图</button></div>
   <div class="row"><button onclick="api('/api/save?slot=1')">存档 → 槽1</button><button onclick="api('/api/save?slot=2')">槽2</button></div>
   <label>按键</label>
@@ -195,7 +221,7 @@ HTML = r"""<!DOCTYPE html>
    <button onclick="key('9')">9</button><button onclick="key('0')">0</button><button onclick="key('#')">#</button>
   </div>
   <div id="status"></div>
-  <div class="hint">读取存档：在“存档目录”填入检查点路径，然后点“读取存档并继续”。<br>它会自动过掉音效确认框，选中“继续游戏”。<br>写档：点“存档 → 槽1”，再用 rms_tool.py checkpoint 把 rms 复制到别处。<br>截图保存在本目录的 shots\ 下。</div>
+  <div class="hint">读取存档：在“存档目录”填入检查点路径，然后点“读取存档并继续”。<br>它会自动过掉音效确认框，选中“继续游戏”。<br>固定场景：先点“存档 → 槽1”，再填名称点“保存为检查点”。<br>以后在“存档目录”填该检查点路径，点“读取存档并继续”。<br>截图保存在本目录的 shots\ 下。</div>
  </div>
 </div>
 <script>
@@ -262,6 +288,12 @@ class Handler(BaseHTTPRequestHandler):
             ok = B.load_save(jar, java, rms, port)
             return self._send(("已读取存档并继续" if ok else "启动失败: " + str(B.error)).encode("utf-8"))
 
+        if p == "/api/checkpoint":
+            name = q.get("name", ["scene"])[0]
+            path, err = B.checkpoint(name)
+            return self._send((("checkpoint saved: " + path) if path
+                               else ("checkpoint failed: " + err)).encode("utf-8"))
+
         if p == "/api/stop":
             B.stop()
             return self._send("已停止".encode("utf-8"))
@@ -281,7 +313,17 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/save":
             slot = q.get("slot", ["1"])[0]
-            return self._send(("已存入槽 " + slot if B.save(slot) else "存档失败").encode("utf-8"))
+            if not B.save(slot):
+                return self._send(("存档失败: " + str(B.error)).encode("utf-8"))
+            # p.c() swallows its own exceptions, so check the RMS files actually exist.
+            time.sleep(0.4)
+            with B.lock:
+                c = B.client
+            rms = Path(c.rms_dir) if c and c.rms_dir else (HERE / "rms")
+            written = rms.is_dir() and any(f.is_file() for f in rms.rglob("*"))
+            if not written:
+                return self._send("存档未生效：游戏状态还没就绪，请先进入游戏再存档".encode("utf-8"))
+            return self._send(("已存入槽 " + slot).encode("utf-8"))
 
         if p == "/api/shot":
             path = B.shot()
