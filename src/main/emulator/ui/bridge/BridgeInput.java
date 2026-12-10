@@ -114,6 +114,28 @@ class BridgeInput implements Runnable {
 				AppSettings.xrayView = parseBool(data[1]);
 				break;
 			}
+			case "V": {
+				// Debug hook: force the game to serialise its current state into a
+				// RecordStore save slot, even in scenes where its own UI offers no
+				// save command. Target is configurable via -Dkem.bridge.save.hook.
+				int slot = Integer.parseInt(data[1]);
+				String hook = System.getProperty("kem.bridge.save.hook", "p.c");
+				int dot = hook.lastIndexOf('.');
+				if (dot > 0) {
+					try {
+						Class<?> cls = Class.forName(hook.substring(0, dot));
+						java.lang.reflect.Method m = cls.getDeclaredMethod(
+								hook.substring(dot + 1), int.class);
+						m.setAccessible(true);
+						m.invoke(null, slot);
+						System.out.println("[bridge] save slot " + slot + " written");
+					} catch (Throwable t) {
+						System.out.println("[bridge] save hook failed: " + t);
+						t.printStackTrace();
+					}
+				}
+				break;
+			}
 			default:
 				throw new IllegalArgumentException("Unknown event type: " + data[0]);
 		}
