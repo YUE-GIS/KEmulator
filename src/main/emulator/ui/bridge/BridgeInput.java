@@ -123,7 +123,11 @@ class BridgeInput implements Runnable {
 				int dot = hook.lastIndexOf('.');
 				if (dot > 0) {
 					try {
-						Class<?> cls = Class.forName(hook.substring(0, dot));
+						// MIDlet classes are loaded by KEmulator's CustomClassLoader,
+						// not the system loader - Class.forName(name) alone fails.
+						java.lang.ClassLoader cl = emulator.Emulator.getCustomClassLoader();
+						if (cl == null) cl = BridgeInput.class.getClassLoader();
+						Class<?> cls = Class.forName(hook.substring(0, dot), true, cl);
 						java.lang.reflect.Method m = cls.getDeclaredMethod(
 								hook.substring(dot + 1), int.class);
 						m.setAccessible(true);
