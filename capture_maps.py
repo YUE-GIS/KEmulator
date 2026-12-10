@@ -21,6 +21,7 @@ Interactive commands
   w <n>           settle n frames, no input
   s [name]        save the current frame as PNG
   save [slot]     force-save the GAME STATE into RMS slot 1/2
+  warp N[,x,y,z]  debug warp to scene N (must already be in-game)
   j <path>        run a JSON plan file from here on
   q               quit
 
@@ -141,6 +142,10 @@ def interactive(sess: Session):
                 sess.settle_frames(int(args[0]) if args else None)
             elif cmd == "s":
                 sess.save(args[0] if args else None)
+            elif cmd == "warp":
+                spec = [int(v) for v in args[0].split(",")]
+                sess.c.warp(*(spec + [0, 0, 0])[0:4])
+                print(f"[warp] -> {args[0]}", flush=True)
             elif cmd == "save":
                 sess.c.save_slot(int(args[0]) if args else 1)
                 print(f"[save] forced game state into RMS slot {args[0] if args else 1}", flush=True)
