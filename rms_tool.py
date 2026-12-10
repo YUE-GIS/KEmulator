@@ -49,6 +49,19 @@ def cmd_list(args):
     print(f"-- {total} files under {root}")
 
 
+def cmd_checkpoint(args):
+    """Copy a live RMS directory into a named checkpoint for later --rms use."""
+    src, dst = Path(args.src).resolve(), Path(args.dst).resolve()
+    if not src.is_dir():
+        raise SystemExit(f"not a directory: {src}")
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    n = sum(1 for _ in dst.rglob("*") if _.is_file())
+    print(f"checkpoint: {src} -> {dst}  ({n} files)")
+    print(f"restore with: bridge_client.py <jar> --rms {dst}")
+
+
 def cmd_diff(args):
     a, b = Path(args.a).resolve(), Path(args.b).resolve()
     fa, fb = files(a), files(b)
@@ -128,6 +141,11 @@ def main():
     p = sub.add_parser("list", help="show the record stores and records in a save dir")
     p.add_argument("rms")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("checkpoint", help="copy a live RMS dir into a reusable save")
+    p.add_argument("src", help="live rms dir, e.g. artifact/runtime/rms")
+    p.add_argument("dst", help="checkpoint dir to create")
+    p.set_defaults(func=cmd_checkpoint)
 
     p = sub.add_parser("diff", help="byte-diff two save dirs (finds the map id)")
     p.add_argument("a")
