@@ -60,6 +60,26 @@ class Backend:
             self.error = str(e)
             return False
 
+    def load_save(self, jar, java, rms, port):
+        """Boot with a save dir and drive the menu: dismiss sound, Continue, confirm."""
+        if not self.start(jar, java, rms, port):
+            return False
+        def wait_frames(n, timeout=25):
+            end = time.time() + timeout
+            while time.time() < end:
+                st = self.status()
+                if st["frames"] >= n and st["running"]:
+                    return True
+                time.sleep(0.2)
+            return False
+        wait_frames(60)
+        self.press("lsk")          # sound prompt
+        wait_frames(150)
+        self.press("6")            # jump to "Continue"
+        time.sleep(0.6)
+        self.press("lsk")          # confirm
+        return True
+
     def stop(self):
         with self.lock:
             c = self.client
@@ -127,7 +147,7 @@ class Backend:
             "running": c is not None,
             "frames": c.frames if c else 0,
             "error": self.error,
-            "rms": str(HERE / "rms"),
+            "rms": str(c.rms_dir) if c and c.rms_dir else str(HERE / "rms"),
         }
 
 
@@ -163,6 +183,7 @@ HTML = r"""<!DOCTYPE html>
   <label>存档目录（留空=新游戏）</label><input id="rms" placeholder="例如 E:\saves\scene07">
   <label>端口</label><input id="port" value="28731">
   <div class="row"><button onclick="api('/api/start')">启动 / 重启</button><button onclick="api('/api/stop')">停止</button></div>
+  <div class="row"><button onclick="api('/api/loadsave')">读取存档并继续</button></div>
   <div class="row"><button onclick="api('/api/shot')">截图</button></div>
   <div class="row"><button onclick="api('/api/save?slot=1')">存档 → 槽1</button><button onclick="api('/api/save?slot=2')">槽2</button></div>
   <label>按键</label>
@@ -174,7 +195,7 @@ HTML = r"""<!DOCTYPE html>
    <button onclick="key('9')">9</button><button onclick="key('0')">0</button><button onclick="key('#')">#</button>
   </div>
   <div id="status"></div>
-  <div class="hint">FIRE 和左软键都能确认。存档槽写好后，把 rms 目录复制走即可跳回该场景。<br>截图保存在本目录的 shots\ 下。</div>
+  <div class="hint">读取存档：在“存档目录”填入检查点路径，然后点“读取存档并继续”。<br>它会自动过掉音效确认框，选中“继续游戏”。<br>写档：点“存档 → 槽1”，再用 rms_tool.py checkpoint 把 rms 复制到别处。<br>截图保存在本目录的 shots\ 下。</div>
  </div>
 </div>
 <script>
@@ -230,6 +251,16 @@ class Handler(BaseHTTPRequestHandler):
             port = q.get("port", ["28731"])[0]
             ok = B.start(jar, java, rms, port)
             return self._send(("已启动" if ok else "启动失败: " + str(B.error)).encode("utf-8"))
+
+        if p == "/api/loadsave":
+            jar = q.get("jar", [DEFAULT_JAR])[0]
+            java = q.get("java", [find_java()])[0]
+            rms = q.get("rms", [""])[0]
+            port = q.get("port", ["28731"])[0]
+            if not rms:
+                return self._send("请先填写存档目录".encode("utf-8"))
+            ok = B.load_save(jar, java, rms, port)
+            return self._send(("已读取存档并继续" if ok else "启动失败: " + str(B.error)).encode("utf-8"))
 
         if p == "/api/stop":
             B.stop()
