@@ -114,6 +114,30 @@ class BridgeInput implements Runnable {
 				AppSettings.xrayView = parseBool(data[1]);
 				break;
 			}
+			case "G": {
+				// Debug warp: jump straight to a scene without going through the
+				// game's save system. Format: "G <scene> [x] [y] [z]".
+				// Calls p.a(int,int,int,int) - the same entry the game itself uses.
+				try {
+					int scene = Integer.parseInt(data[1]);
+					int x = data.length > 2 ? Integer.parseInt(data[2]) : 0;
+					int y = data.length > 3 ? Integer.parseInt(data[3]) : 0;
+					int z = data.length > 4 ? Integer.parseInt(data[4]) : 0;
+					java.lang.ClassLoader cl = emulator.Emulator.getCustomClassLoader();
+					if (cl == null) cl = BridgeInput.class.getClassLoader();
+					Class<?> cls = Class.forName("p", true, cl);
+					java.lang.reflect.Method m = cls.getDeclaredMethod(
+							"a", int.class, int.class, int.class, int.class);
+					m.setAccessible(true);
+					m.invoke(null, scene, x, y, z);
+					System.out.println("[bridge] warp -> scene " + scene
+							+ " at " + x + "," + y + "," + z);
+				} catch (Throwable t) {
+					System.out.println("[bridge] warp failed: " + t);
+					t.printStackTrace();
+				}
+				break;
+			}
 			case "V": {
 				// Debug hook: force the game to serialise its current state into a
 				// RecordStore save slot, even in scenes where its own UI offers no
