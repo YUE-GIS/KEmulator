@@ -141,6 +141,20 @@ class Backend:
             self.error = str(e)
             return False
 
+    def warp(self, spec):
+        """spec like '7' or '7,0,0,0'."""
+        with self.lock:
+            c = self.client
+        if not c:
+            return "not running"
+        try:
+            vals = [int(v) for v in spec.split(",")]
+            vals = (vals + [0, 0, 0])[:4]
+            c.warp(*vals)
+            return f"warp -> {vals}"
+        except Exception as e:
+            return f"warp failed: {e}"
+
     def checkpoint(self, dst):
         """Copy the RMS dir currently in use into a reusable checkpoint folder.
 
@@ -210,6 +224,8 @@ HTML = r"""<!DOCTYPE html>
   <div class="row"><button onclick="api('/api/loadsave')">读取存档并继续</button></div>
   <label>检查点名称（或完整路径）</label><input id="cpname" placeholder="例如 scene07">
   <div class="row"><button onclick="api('/api/checkpoint?name=' + encodeURIComponent(document.getElementById('cpname').value))">保存为检查点</button></div>
+  <label>调试传送：场景ID[,x,y,z]</label><input id="scene" placeholder="例如 7 或 63,0,0,0">
+  <div class="row"><button onclick="api('/api/warp?scene=' + encodeURIComponent(document.getElementById('scene').value))">传送到场景</button></div>
   <div class="row"><button onclick="api('/api/shot')">截图</button></div>
   <div class="row"><button onclick="api('/api/save?slot=1')">存档 → 槽1</button><button onclick="api('/api/save?slot=2')">槽2</button></div>
   <label>按键</label>
@@ -221,7 +237,7 @@ HTML = r"""<!DOCTYPE html>
    <button onclick="key('9')">9</button><button onclick="key('0')">0</button><button onclick="key('#')">#</button>
   </div>
   <div id="status"></div>
-  <div class="hint">读取存档：在“存档目录”填入检查点路径，然后点“读取存档并继续”。<br>它会自动过掉音效确认框，选中“继续游戏”。<br>固定场景：先点“存档 → 槽1”，再填名称点“保存为检查点”。<br>以后在“存档目录”填该检查点路径，点“读取存档并继续”。<br>截图保存在本目录的 shots\ 下。</div>
+  <div class="hint">读取存档：在“存档目录”填入检查点路径，然后点“读取存档并继续”。<br>它会自动过掉音效确认框，选中“继续游戏”。<br>固定场景：先点“存档 → 槽1”，再填名称点“保存为检查点”。<br>以后在“存档目录”填该检查点路径，点“读取存档并继续”。<br>调试传送直接调用游戏内部场景函数，需先进入游戏（标题页会失败）。<br>截图保存在本目录的 shots\ 下。</div>
  </div>
 </div>
 <script>
@@ -287,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send("请先填写存档目录".encode("utf-8"))
             ok = B.load_save(jar, java, rms, port)
             return self._send(("已读取存档并继续" if ok else "启动失败: " + str(B.error)).encode("utf-8"))
+
+        if p == "/api/warp":
+            return self._send(B.warp(q.get("scene", ["7"])[0]).encode("utf-8"))
 
         if p == "/api/checkpoint":
             name = q.get("name", ["scene"])[0]
