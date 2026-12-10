@@ -109,7 +109,8 @@ class BridgeClient:
                  log_file: str | None = None,
                  font: str = "Microsoft YaHei",
                  mono_font: str = "Consolas",
-                 encoding: str = "GBK"):
+                 encoding: str = "GBK",
+                 fps: int = 60):
         self.jar = Path(jar).resolve()
         self.java = java
         self.emu_jar = Path(emu_jar).resolve()
@@ -125,6 +126,7 @@ class BridgeClient:
         self.font = font
         self.mono_font = mono_font
         self.encoding = encoding
+        self.fps = fps
         self.d = Path(bridge_dir).resolve() if bridge_dir else (Path(tempfile.gettempdir()) / "kem")
 
         self.proc = None
@@ -190,8 +192,8 @@ class BridgeClient:
                 if "=" in ln:
                     k, v = ln.split("=", 1)
                     lines[k.strip()] = self._prop_unescape(v.strip())
-        # Fixed frame rate for reproducible captures (0/120 = unlimited).
-        lines["FrameRate"] = "30"
+        # Frame rate: 30 for reproducible captures, 60 (default) smoother to play, 0/120 = unlimited.
+        lines["FrameRate"] = str(self.fps)
         # Without DefaultFont the emulator asks SWT's Display for the system font,
         # which does not exist in bridge mode (NPE) and, on a non-Chinese locale,
         # falls back to a font with no CJK glyphs - every Chinese glyph renders as
@@ -609,6 +611,9 @@ def main():
                     help="block until N frames rendered before snapshot")
     ap.add_argument("--warp", default=None,
                     help="debug warp to a scene: N or N,x,y,z (game must be in-game)")
+    ap.add_argument("--fps", type=int, default=60,
+                    help="frame rate written to FrameRate (default 60; 30 = smoother "
+                         "captures, 0/120 = unlimited)")
     ap.add_argument("--save-slot", type=int, default=0,
                     help="force-save the current game state into RMS slot N "
                          "(1 or 2); then copy the rms dir for later --rms use")
@@ -622,7 +627,7 @@ def main():
                      port=args.port, bridge_dir=args.bridge_dir, rms_dir=args.rms_dir,
                      jad=args.jad, device=args.device, manual_frames=args.manual_frames,
                      log_file=args.log_file, font=args.font,
-                     encoding=args.encoding)
+                     encoding=args.encoding, fps=args.fps)
     try:
         c.start()
         if args.boot_frames:
