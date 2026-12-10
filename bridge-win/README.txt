@@ -45,6 +45,19 @@ Load an existing save to jump straight to a map (88-map reference capture):
   --rms <dir> points RecordStore at a prepared save directory. Put the exported
   RMS (idx + *.rms files) there; the MIDlet boots into that save's state.
 
+Force-save anywhere (scenes where the game offers no save command):
+  python bridge_client.py gwxj3.jar --manual-frames --boot-frames 80 \
+      --keys "lsk" --wait-frames 100 --save-slot 1 --snapshot shot.png
+  --save-slot N calls the game's own serialiser (p.c) through the bridge, writing
+  slot 1 or 2 of Save43. Works even when the game UI has no save option.
+  Then copy the live RMS folder into a reusable checkpoint:
+    python rms_tool.py checkpoint rms E://saves//scene07
+  and boot straight back there:
+    python bridge_client.py gwxj3.jar --rms E://saves//scene07 --keys "6,lsk" ...
+  In interactive capture_maps.py the command is:  save 1
+  Note: this restores the GAME STATE (scene/progress), not a frozen frame - the
+  intro text animation may replay from its start.
+
 Other options:
   --device "240x320 (COMMON - full screen)"
                               device preset, passed as -device. Names come from
