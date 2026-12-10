@@ -171,6 +171,9 @@ def main():
     ap.add_argument("--rms", dest="rms_dir", default=None, help="prepared RMS save dir")
     ap.add_argument("--jad", default=None)
     ap.add_argument("--port", type=int, default=28731)
+    ap.add_argument("--fps", type=int, default=60,
+                    help="frame rate (default 60; lower = smoother captures, "
+                         "higher = smoother play)")
     ap.add_argument("--out", default="shots", help="PNG output directory")
     ap.add_argument("--settle", type=int, default=DEFAULT_SETTLE,
                     help="frames to render after each input (default 10)")
@@ -183,7 +186,7 @@ def main():
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    c = BridgeClient(args.jar, java=args.java, emu_jar=args.emu_jar,
+    c = BridgeClient(args.jar, java=args.java, emu_jar=args.emu_jar, fps=args.fps,
                      width=args.width, height=args.height, workdir=args.workdir,
                      port=args.port, rms_dir=args.rms_dir, jad=args.jad,
                      device=args.device, manual_frames=True)
