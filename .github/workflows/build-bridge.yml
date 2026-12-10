@@ -87,10 +87,16 @@ jobs:
           cp build/KEmulator-bridge.jar build/runtime/
           cp lib/*.jar build/runtime/ 2>/dev/null || true
           # lib/ ships an SWT *sources* jar (no .class files) - useless at runtime.
-          # The real one lives in home/ split per platform.
+          # The real one lives in home/ split per platform, and the emulator looks
+          # for it by exact name ("swt-win32-x86_64.jar"), so keep that name.
           rm -f build/runtime/*.source_*.jar
-          cp home/swt-win32-x86_64.jar build/runtime/swt-win32.jar
-          ls -lh build/runtime/
+          cp home/swt-win32-x86_64.jar build/runtime/
+          # x64 platform addToClassPath()s these four by name before enabling 3D.
+          for n in lwjgl-natives-windows lwjgl-glfw-natives-windows \
+                   lwjgl-opengl-natives-windows lwjgl3-swt-windows; do
+            cp "home/$n.jar" build/runtime/
+          done
+          ls -lh build/runtime/ | grep -iE "swt|lwjgl"
 
       - name: Stage runtime files
         run: |
