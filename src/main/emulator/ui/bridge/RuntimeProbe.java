@@ -89,6 +89,8 @@ final class RuntimeProbe {
         if (cl == null)
             cl = RuntimeProbe.class.getClassLoader();
 
+        if (spec.charAt(0) == '@')
+            return atCommand(spec);
         if (spec.charAt(0) == '#')
             return dumpStatics(load(spec.substring(1), cl), depth);
         if (spec.charAt(0) == '?')
@@ -128,6 +130,20 @@ final class RuntimeProbe {
         if (eq > 0)
             return writePath(c, member.substring(0, eq).trim(), member.substring(eq + 1), depth);
         return readPath(c, member, depth);
+    }
+
+    /** "@trace", "@trace 200", "@trace clear" - read or reset the method trace. */
+    private static String atCommand(String spec) {
+        String body = spec.substring(1).trim();
+        if (!body.startsWith("trace"))
+            throw new IllegalArgumentException("unknown @" + body + " (only @trace exists)");
+        String arg = body.substring("trace".length()).trim();
+        if (arg.equals("clear")) {
+            MethodTrace.dump(0, true);
+            return "trace cleared";
+        }
+        int n = arg.isEmpty() ? 100 : Integer.parseInt(arg);
+        return MethodTrace.dump(n, false);
     }
 
     private static Class<?> load(String name, ClassLoader cl) throws ClassNotFoundException {

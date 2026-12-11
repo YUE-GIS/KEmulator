@@ -119,7 +119,8 @@ public final class CustomClassLoader extends ClassLoader {
 			} finally {
 				inputStream.close();
 			}
-			return classWriter.toByteArray();
+			// Debug hook: optional method tracing (no-op unless -Dkem.bridge.trace matches).
+			return emulator.ui.bridge.MethodTrace.transform(s, classWriter.toByteArray());
 		}
 	}
 
