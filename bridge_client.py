@@ -99,7 +99,7 @@ class BridgeClient:
     def __init__(self, jar: str, java: str = "java",
                  emu_jar: str = "KEmulator-bridge.jar",
                  width: int = 240, height: int = 320,
-                 workdir: str = ".", port: int = 28731,
+                 workdir: str | None = None, port: int = 28731,
                  bridge_dir: str | None = None,
                  rms_dir: str | None = None,
                  jad: str | None = None,
@@ -110,12 +110,12 @@ class BridgeClient:
                  font: str = "Microsoft YaHei",
                  mono_font: str = "Consolas",
                  encoding: str = "GBK",
-                 fps: int = 60):
+                 fps: int = 60, trace: str = ""):
         self.jar = Path(jar).resolve()
         self.java = java
         self.emu_jar = Path(emu_jar).resolve()
         self.w, self.h = width, height
-        self.workdir = Path(workdir).resolve()
+        self.workdir = Path(workdir).resolve() if workdir else Path(__file__).resolve().parent
         self.port = port
         self.rms_dir = Path(rms_dir).resolve() if rms_dir else None
         self.jad = Path(jad).resolve() if jad else None
@@ -127,7 +127,13 @@ class BridgeClient:
         self.mono_font = mono_font
         self.encoding = encoding
         self.fps = fps
-        self.d = Path(bridge_dir).resolve() if bridge_dir else (Path(tempfile.gettempdir()) / "kem")
+        self.trace = trace
+        # Bridge scratch dir (screen mmap, probe replies). Keep it next to the
+        # workdir instead of %TEMP%: everything this tool creates stays inside
+        # the project, and the probe reply file is easy to find.
+        self.d = (Path(bridge_dir).resolve() if bridge_dir
+                  else (self.workdir / ".bridge"))
+        self.d.mkdir(parents=True, exist_ok=True)
 
         self.proc = None
         self._frames = 0            # number of 'ready' pulses received
@@ -137,6 +143,7 @@ class BridgeClient:
         self._screen = None
         self._pkt_lock = threading.Lock()
         self._packets = []
+        self._probe_seq = 0
         self._ready_q = queue.Queue()
         self._log_tail = []
         self._log_lock = threading.Lock()
@@ -303,6 +310,9 @@ class BridgeClient:
             cmd.append(f"-Dfile.encoding={self.encoding}")
         if self.rms_dir:
             cmd.append(f"-Dkem.bridge.rms={self.rms_dir}")
+        if self.trace:
+            # Optional ASM method tracing, e.g. "p#c,ab" - see MethodTrace.
+            cmd.append(f"-Dkem.bridge.trace={self.trace}")
         cmd += ["-cp", cp, "emulator.Emulator", "-bridge"]
         # The framebuffer is mapped from the geometry we told the emulator, and
         # -screen is what actually sets it (the emulator pre-scans it in bridge
@@ -372,7 +382,7 @@ class BridgeClient:
                 break
 
     def _pump_frames(self):
-        """Queue each 'ready'; auto-consume unless manual_frames is set."""
+        """Queue each 'ready'; ack it back so the emulator renders the next one."""
         while self._running:
             try:
                 b = self.ready.recv(1)
@@ -408,6 +418,34 @@ class BridgeClient:
         """
         self.send(f"V {int(slot)}\n".encode("ascii"))
         self.wait_frames(2)
+
+    def probe(self, spec: str, timeout: float = 8.0) -> str:
+        """Read live MIDlet state through the bridge's reflection probe.
+
+        spec is "Class#field.path", "Class#method(args)" or "#Class", optionally
+        suffixed with ":N" to dump object fields N levels deep. Returns the text
+        the emulator produced: "OK <value>" or "ERR <type>: <msg>".
+        """
+        self._probe_seq += 1
+        rid = str(self._probe_seq)
+        out = self.d / "probe.out"
+        try:
+            out.unlink()
+        except OSError:
+            pass
+        self.send(f"Q {rid} {spec}\n".encode("utf-8"))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                text = out.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            if text:
+                first, _, rest = text.partition("\n")
+                if first.strip() == rid:
+                    return rest
+            time.sleep(0.03)
+        raise BridgeError(f"timeout waiting for probe reply ({spec})")
 
     def tap_key(self, code: int, hold: int = 4, settle: int | None = None):
         """Press and release one key, advancing frames across both edges.
@@ -584,7 +622,8 @@ def main():
     ap.add_argument("--height", type=int, default=320)
     ap.add_argument("--java", default="java")
     ap.add_argument("--emu-jar", default="KEmulator-bridge.jar")
-    ap.add_argument("--workdir", default=".")
+    ap.add_argument("--workdir", default=None,
+                    help="工作目录（screen/property.txt 落在这里），默认=脚本所在目录")
     ap.add_argument("--port", type=int, default=28731)
     ap.add_argument("--bridge-dir", default=None)
     ap.add_argument("--rms", dest="rms_dir", help="RMS save directory (load an existing save)")
@@ -611,6 +650,8 @@ def main():
                     help="block until N frames rendered before snapshot")
     ap.add_argument("--warp", default=None,
                     help="debug warp to a scene: N or N,x,y,z (game must be in-game)")
+    ap.add_argument("--trace", default="",
+                    help="method trace filter: 'Class' or 'Class#method', comma separated")
     ap.add_argument("--fps", type=int, default=60,
                     help="frame rate written to FrameRate (default 60; 30 = smoother "
                          "captures, 0/120 = unlimited)")
