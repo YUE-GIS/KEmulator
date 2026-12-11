@@ -34,11 +34,49 @@ class BridgeInput implements Runnable {
 			}
 
 			try {
+				// "Q " is handled before the space split because a probe spec may
+				// itself contain spaces (method arguments).
+				if (line.length() > 2 && line.charAt(0) == 'Q' && line.charAt(1) == ' ') {
+					probe(line.substring(2));
+					continue;
+				}
 				String[] data = line.split(" ");
 				handleEvent(data);
 			} catch (RuntimeException e) {
 				e.printStackTrace();
 			}
+		}
+	}
+
+	/**
+	 * Runtime probe: evaluates a reflection spec against the live MIDlet and
+	 * writes "&lt;reqId&gt;\n&lt;result&gt;" into the bridge directory.
+	 *
+	 * A file instead of a state packet on purpose: the state channel is torn
+	 * down early in boot by this build, and a write into the dead pipe would
+	 * take the whole emulator down with it. Polling a file is also trivial to
+	 * debug from the client side.
+	 */
+	private void probe(String payload) {
+		int sp = payload.indexOf(' ');
+		String id = sp < 0 ? "0" : payload.substring(0, sp);
+		String spec = sp < 0 ? payload : payload.substring(sp + 1);
+		String res;
+		try {
+			res = "OK " + RuntimeProbe.eval(spec);
+		} catch (Throwable t) {
+			res = "ERR " + t.getClass().getSimpleName() + ": " + t.getMessage();
+		}
+		try {
+			java.nio.file.Path dir = java.nio.file.Paths.get(
+					System.getProperty("kem.bridge.dir", "."));
+			java.nio.file.Files.createDirectories(dir);
+			java.nio.file.Path tmp = dir.resolve("probe.tmp");
+			java.nio.file.Files.write(tmp, (id + "\n" + res).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			java.nio.file.Files.move(tmp, dir.resolve("probe.out"),
+					java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		} catch (Throwable t) {
+			System.out.println("[bridge] probe reply failed: " + t);
 		}
 	}
 
