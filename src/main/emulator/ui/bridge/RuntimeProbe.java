@@ -12,17 +12,19 @@ import java.lang.reflect.Modifier;
 import java.util.IdentityHashMap;
 
 /**
- * Reads live MIDlet state over the bridge so that decompiled classes can be
- * checked against what the game really holds in memory.
+ * Reads and writes live MIDlet state over the bridge so that decompiled classes
+ * can be checked against what the game really holds in memory.
  *
  * Syntax (everything after "Q "):
  *   p#a            static field a of class p
  *   p#a.i.c        walk instance fields from a static root
  *   p#a:2          dump object fields two levels deep
+ *   p#a=7          write a field (coerced to its type); same for p#a.i=7
  *   p#i()          static method, no args
  *   p#a(3,1)       static method with args (coerced to the parameter types)
  *   #p             all declared static fields of class p
- *   #p:1           ... and dump their object fields one level deep
+ *   ?p             declared fields and method signatures of class p
+ *   p#d;p#e;p#f    batch: ';' separated, one error does not stop the rest
  *
  * Class names are resolved through KEmulator's MIDlet class loader, since the
  * game's classes are not visible to the system loader.
@@ -39,14 +41,48 @@ final class RuntimeProbe {
         if (spec.isEmpty())
             throw new IllegalArgumentException("empty probe");
 
+        if (spec.indexOf(';') >= 0) {
+            StringBuilder sb = new StringBuilder();
+            for (String one : spec.split(";")) {
+                String expr = one.trim();
+                if (expr.isEmpty())
+                    continue;
+                if (sb.length() > 0)
+                    sb.append('\n');
+                sb.append('[').append(expr).append("] ");
+                try {
+                    sb.append(evalOne(expr));
+                } catch (Throwable t) {
+                    sb.append("ERR ").append(describe(t));
+                }
+            }
+            return sb.toString();
+        }
+        return evalOne(spec);
+    }
+
+    /** One-line description of a throwable, unwrapping reflection wrappers. */
+    static String describe(Throwable t) {
+        Throwable c = t;
+        while ((c instanceof java.lang.reflect.InvocationTargetException
+                || c instanceof java.lang.ExceptionInInitializerError)
+                && c.getCause() != null)
+            c = c.getCause();
+        String m = c.getMessage();
+        return c.getClass().getName() + (m == null ? "" : ": " + m);
+    }
+
+    private static String evalOne(String spec) throws Exception {
+        spec = spec.trim();
+
         // Trailing ":N" (one digit) is the dump depth.
         int depth = 0;
         if (spec.length() >= 2 && spec.charAt(spec.length() - 2) == ':') {
             char d = spec.charAt(spec.length() - 1);
-            if (d >= '0' && d <= '9')
+            if (d >= '0' && d <= '9') {
                 depth = d - '0';
-            if (d >= '0' && d <= '9')
                 spec = spec.substring(0, spec.length() - 2);
+            }
         }
 
         ClassLoader cl = Emulator.getCustomClassLoader();
@@ -55,6 +91,8 @@ final class RuntimeProbe {
 
         if (spec.charAt(0) == '#')
             return dumpStatics(load(spec.substring(1), cl), depth);
+        if (spec.charAt(0) == '?')
+            return listMembers(load(spec.substring(1), cl));
 
         int hash = spec.indexOf('#');
         if (hash <= 0)
@@ -64,6 +102,9 @@ final class RuntimeProbe {
         int p = member.indexOf('(');
         if (p >= 0)
             return callStatic(c, member.substring(0, p).trim(), args(member, p), depth);
+        int eq = member.indexOf('=');
+        if (eq > 0)
+            return writePath(c, member.substring(0, eq).trim(), member.substring(eq + 1), depth);
         return readPath(c, member, depth);
     }
 
@@ -173,6 +214,86 @@ final class RuntimeProbe {
                 out.add(f);
         }
         return out;
+    }
+
+    /** Writes a field, coercing the text to the field's own type. */
+    private static String writePath(Class<?> c, String path, String text, int depth) throws Exception {
+        String[] parts = path.split("\\.");
+        Object holder = null;
+        Class<?> owner = c;
+        for (int i = 0; i < parts.length - 1; i++) {
+            java.util.List<Field> cand = fields(owner, parts[i]);
+            if (cand.isEmpty())
+                throw new NoSuchFieldException(owner.getName() + "." + parts[i]);
+            holder = cand.get(0).get(holder);
+            if (holder == null)
+                throw new NullPointerException("null on the way at ." + parts[i]);
+            owner = holder.getClass();
+        }
+        String leaf = parts[parts.length - 1];
+        java.util.List<Field> cand = fields(owner, leaf);
+        if (cand.isEmpty())
+            throw new NoSuchFieldException(owner.getName() + "." + leaf);
+
+        // Same-name fields again: pick the one whose type actually accepts the text.
+        Field target = null;
+        Object old = null;
+        for (Field f : cand) {
+            try {
+                coerce(text.trim(), f.getType());
+            } catch (RuntimeException notThisOne) {
+                continue;
+            }
+            target = f;
+            old = f.get(holder);
+            break;
+        }
+        if (target == null)
+            throw new IllegalArgumentException("no field named " + leaf
+                    + " accepts \"" + text + "\"");
+        Object value = coerce(text.trim(), target.getType());
+        target.set(holder, value);
+        IdentityHashMap<Object, Object> seen = new IdentityHashMap<Object, Object>();
+        return name(target.getType()) + " " + leaf + ": "
+                + format(old, depth, seen) + " -> " + format(value, depth, seen);
+    }
+
+    /** Declared fields and method signatures - the discovery view. */
+    private static String listMembers(Class<?> c) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("class ").append(c.getName());
+        if (c.getSuperclass() != null && c.getSuperclass() != Object.class)
+            sb.append(" extends ").append(name(c.getSuperclass()));
+        sb.append('\n').append("  -- fields --\n");
+        for (Field f : declared(c)) {
+            if (f.isSynthetic())
+                continue;
+            sb.append("  ");
+            if (Modifier.isStatic(f.getModifiers()))
+                sb.append("static ");
+            if (Modifier.isFinal(f.getModifiers()))
+                sb.append("final ");
+            sb.append(name(f.getType())).append(' ').append(f.getName()).append('\n');
+        }
+        sb.append("  -- methods --\n");
+        for (Method m : allMethods(c)) {
+            if (m.isSynthetic() || m.isBridge())
+                continue;
+            sb.append("  ");
+            if (Modifier.isStatic(m.getModifiers()))
+                sb.append("static ");
+            if (Modifier.isPublic(m.getModifiers()))
+                sb.append("public ");
+            sb.append(name(m.getReturnType())).append(' ').append(m.getName()).append('(');
+            Class<?>[] ps = m.getParameterTypes();
+            for (int i = 0; i < ps.length; i++) {
+                if (i > 0)
+                    sb.append(", ");
+                sb.append(name(ps[i]));
+            }
+            sb.append(")\n");
+        }
+        return sb.toString().trim();
     }
 
     private static Method[] allMethods(Class<?> c) {

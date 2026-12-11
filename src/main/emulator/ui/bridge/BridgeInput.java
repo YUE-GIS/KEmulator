@@ -65,7 +65,7 @@ class BridgeInput implements Runnable {
 		try {
 			res = "OK " + RuntimeProbe.eval(spec);
 		} catch (Throwable t) {
-			res = "ERR " + t.getClass().getSimpleName() + ": " + t.getMessage();
+			res = "ERR " + RuntimeProbe.describe(t);
 		}
 		try {
 			java.nio.file.Path dir = java.nio.file.Paths.get(
