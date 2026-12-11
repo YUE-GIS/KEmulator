@@ -10,6 +10,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.IdentityHashMap;
+import java.util.NoSuchElementException;
 
 /**
  * Reads and writes live MIDlet state over the bridge so that decompiled classes
@@ -135,8 +136,16 @@ final class RuntimeProbe {
     /** "@trace", "@trace 200", "@trace clear" - read or reset the method trace. */
     private static String atCommand(String spec) {
         String body = spec.substring(1).trim();
+        if (body.startsWith("diff")) {
+            String only = body.substring("diff".length()).trim();
+            return StateSnap.diff(only.isEmpty() ? null : only);
+        }
+        if (body.startsWith("snap")) {
+            String name = body.substring("snap".length()).trim();
+            return StateSnap.take(name.isEmpty() ? "snap" : name);
+        }
         if (!body.startsWith("trace"))
-            throw new IllegalArgumentException("unknown @" + body + " (only @trace exists)");
+            throw new IllegalArgumentException("unknown @" + body + " (@trace, @snap, @diff)");
         String arg = body.substring("trace".length()).trim();
         if (arg.equals("clear")) {
             MethodTrace.dump(0, true);
@@ -222,14 +231,16 @@ final class RuntimeProbe {
 
     private static String readPath(Class<?> c, String path, int depth) throws Exception {
         String[] parts = path.split("\\.");
-        java.util.List<Field> cand = fields(c, parts[0]);
+        java.util.List<Field> cand = fields(c, baseName(parts[0]));
         if (cand.isEmpty())
             throw new NoSuchFieldException(c.getName() + "." + parts[0]);
         IdentityHashMap<Object, Object> seen = new IdentityHashMap<Object, Object>();
 
-        if (parts.length == 1) {
-            if (cand.size() == 1)
-                return format(cand.get(0).get(null), depth, seen);
+        if (parts.length == 1 && cand.size() == 1) {
+            Object v = applyIndex(cand.get(0).get(null), indexKey(parts[0]));
+            return format(v, depth, seen);
+        }
+        if (parts.length == 1 && indexKey(parts[0]) == null) {
             // Obfuscated classes reuse one name for several types ("int d" next
             // to "int[] d"); reflection by name alone picks an arbitrary one, so
             // report every field that carries the name.
@@ -239,37 +250,102 @@ final class RuntimeProbe {
                 if (i > 0)
                     sb.append('\n');
                 sb.append("  ").append(Modifier.isStatic(f.getModifiers()) ? "static " : "")
-                  .append(name(f.getType())).append(' ').append(f.getName()).append(" = ")
+                  .append(typeName(f.getType())).append(' ').append(f.getName()).append(" = ")
                   .append(format(f.get(null), depth, seen));
             }
             return sb.toString();
         }
 
         for (Field f : cand) {
-            Object v = f.get(null);
+            Object v;
+            try {
+                v = applyIndex(f.get(null), indexKey(parts[0]));
+            } catch (RuntimeException e) {
+                continue;
+            }
             if (v == null)
                 continue;
             try {
-                return walk(v, parts, 1, depth, seen);
+                for (int i = 1; i < parts.length; i++)
+                    v = childOf(v, parts[i]);
+                return format(v, depth, seen);
             } catch (NoSuchFieldException ignored) {
                 // this same-named field is not the branch the path goes through
             }
         }
-        throw new NoSuchFieldException(c.getName() + "." + parts[0] + " (no branch has ."
-                + parts[1] + ")");
+        throw new NoSuchFieldException(c.getName() + "." + parts[0] + " (no branch resolves)");
     }
 
-    private static String walk(Object cur, String[] parts, int from, int depth,
-                               IdentityHashMap<Object, Object> seen) throws Exception {
-        for (int i = from; i < parts.length; i++) {
-            if (cur == null)
-                throw new NullPointerException("null on the way at ." + parts[i - 1]);
-            java.util.List<Field> cand = fields(cur.getClass(), parts[i]);
-            if (cand.isEmpty())
-                throw new NoSuchFieldException(cur.getClass().getName() + "." + parts[i]);
-            cur = cand.get(0).get(cur);
+    /** "a" / "a[3]" / "a[key]" -> "a" */
+    private static String baseName(String token) {
+        int b = token.indexOf('[');
+        return b < 0 ? token : token.substring(0, b);
+    }
+
+    /** "a[3]" -> "3"; "a" -> null */
+    private static String indexKey(String token) {
+        int b = token.indexOf('[');
+        int e = token.lastIndexOf(']');
+        return (b < 0 || e < b) ? null : token.substring(b + 1, e);
+    }
+
+    /** Applies a trailing [index] to whatever the field returned. */
+    private static Object applyIndex(Object v, String key) throws Exception {
+        if (key == null)
+            return v;
+        if (v == null)
+            throw new NullPointerException("indexing a null value");
+        key = key.trim();
+        if (v.getClass().isArray()) {
+            int i = Integer.parseInt(key);
+            int n = Array.getLength(v);
+            if (i < 0)
+                i += n;
+            if (i < 0 || i >= n)
+                throw new IndexOutOfBoundsException("index " + key + " of " + n);
+            return Array.get(v, i);
         }
-        return format(cur, depth, seen);
+        if (v instanceof java.util.List) {
+            java.util.List<?> list = (java.util.List<?>) v;
+            int i = Integer.parseInt(key);
+            if (i < 0)
+                i += list.size();
+            return list.get(i);
+        }
+        if (v instanceof java.util.Map) {
+            java.util.Map<?, ?> m = (java.util.Map<?, ?>) v;
+            Object k = mapKey(m, key);
+            if (!m.containsKey(k))
+                throw new NoSuchElementException("no key " + key);
+            return m.get(k);
+        }
+        throw new IllegalArgumentException("cannot index " + typeName(v.getClass())
+                + " (arrays, List and Map only)");
+    }
+
+    /** Hashtables here are keyed by Integer ids or Strings; try both. */
+    private static Object mapKey(java.util.Map<?, ?> m, String key) {
+        for (Object k : m.keySet()) {
+            if (k instanceof Integer)
+                return Integer.valueOf(key);
+            if (k instanceof String)
+                return key;
+        }
+        try {
+            return Integer.valueOf(key);
+        } catch (NumberFormatException e) {
+            return key;
+        }
+    }
+
+    /** Reads one "field" or "field[idx]" step off an object. */
+    private static Object childOf(Object cur, String token) throws Exception {
+        if (cur == null)
+            throw new NullPointerException("null on the way at ." + token);
+        java.util.List<Field> cand = fields(cur.getClass(), baseName(token));
+        if (cand.isEmpty())
+            throw new NoSuchFieldException(cur.getClass().getName() + "." + baseName(token));
+        return applyIndex(cand.get(0).get(cur), indexKey(token));
     }
 
     /** All declared fields with this name, walking up the hierarchy. */
@@ -293,24 +369,74 @@ final class RuntimeProbe {
         return out;
     }
 
-    /** Writes a field, coercing the text to the field's own type. */
+    /** Writes a field or an element inside one, coercing the text to its type. */
     private static String writePath(Class<?> c, String path, String text, int depth) throws Exception {
         String[] parts = path.split("\\.");
-        Object holder = null;
+        String last = parts[parts.length - 1];
+        String key = indexKey(last);
+
+        Object container = null;
         Class<?> owner = c;
-        for (int i = 0; i < parts.length - 1; i++) {
-            java.util.List<Field> cand = fields(owner, parts[i]);
-            if (cand.isEmpty())
-                throw new NoSuchFieldException(owner.getName() + "." + parts[i]);
-            holder = cand.get(0).get(holder);
-            if (holder == null)
-                throw new NullPointerException("null on the way at ." + parts[i]);
-            owner = holder.getClass();
+        if (parts.length > 1) {
+            java.util.List<Field> roots = fields(c, baseName(parts[0]));
+            if (roots.isEmpty())
+                throw new NoSuchFieldException(c.getName() + "." + parts[0]);
+            Object v = null;
+            for (Field f : roots) {
+                v = f.get(null);
+                if (v != null)
+                    break;
+            }
+            if (v == null)
+                throw new NullPointerException(parts[0] + " is null");
+            container = applyIndex(v, indexKey(parts[0]));
+            for (int i = 1; i < parts.length - 1; i++)
+                container = childOf(container, parts[i]);
+            owner = container.getClass();
         }
-        String leaf = parts[parts.length - 1];
-        java.util.List<Field> cand = fields(owner, leaf);
+
+        if (key != null) {
+            if (container != null)
+                return setIndexed(childValue(container, baseName(last)), key.trim(),
+                        text, depth, baseName(last));
+            // Same-name fields again: try each until one is actually indexable
+            // (p#a[3] must land on int[] a, not on the p instance also named a).
+            java.util.List<Field> cand = fields(owner, baseName(last));
+            if (cand.isEmpty())
+                throw new NoSuchFieldException(owner.getName() + "." + baseName(last));
+            IllegalArgumentException lastError = null;
+            for (Field f : cand) {
+                try {
+                    return setIndexed(f.get(null), key.trim(), text, depth, baseName(last));
+                } catch (IllegalArgumentException e) {
+                    lastError = e;
+                }
+            }
+            throw lastError != null ? lastError
+                    : new IllegalArgumentException("cannot index " + baseName(last));
+        }
+        return setField(owner, container, baseName(last), text, depth);
+    }
+
+    private static Object staticValue(Class<?> owner, String name) throws Exception {
+        java.util.List<Field> cand = fields(owner, name);
         if (cand.isEmpty())
-            throw new NoSuchFieldException(owner.getName() + "." + leaf);
+            throw new NoSuchFieldException(owner.getName() + "." + name);
+        return cand.get(0).get(null);
+    }
+
+    private static Object childValue(Object holder, String name) throws Exception {
+        java.util.List<Field> cand = fields(holder.getClass(), name);
+        if (cand.isEmpty())
+            throw new NoSuchFieldException(holder.getClass().getName() + "." + name);
+        return cand.get(0).get(holder);
+    }
+
+    private static String setField(Class<?> owner, Object holder, String name, String text, int depth)
+            throws Exception {
+        java.util.List<Field> cand = fields(owner, name);
+        if (cand.isEmpty())
+            throw new NoSuchFieldException(owner.getName() + "." + name);
 
         // Same-name fields again: pick the one whose type actually accepts the text.
         Field target = null;
@@ -326,13 +452,70 @@ final class RuntimeProbe {
             break;
         }
         if (target == null)
-            throw new IllegalArgumentException("no field named " + leaf
+            throw new IllegalArgumentException("no field named " + name
                     + " accepts \"" + text + "\"");
         Object value = coerce(text.trim(), target.getType());
         target.set(holder, value);
         IdentityHashMap<Object, Object> seen = new IdentityHashMap<Object, Object>();
-        return name(target.getType()) + " " + leaf + ": "
+        return typeName(target.getType()) + " " + name + ": "
                 + format(old, depth, seen) + " -> " + format(value, depth, seen);
+    }
+
+    private static String setIndexed(Object target, String key, String text, int depth, String fieldName)
+            throws Exception {
+        if (target == null)
+            throw new NullPointerException(fieldName + " is null");
+        IdentityHashMap<Object, Object> seen = new IdentityHashMap<Object, Object>();
+        if (target.getClass().isArray()) {
+            Class<?> comp = target.getClass().getComponentType();
+            int i = Integer.parseInt(key);
+            int n = Array.getLength(target);
+            if (i < 0)
+                i += n;
+            if (i < 0 || i >= n)
+                throw new IndexOutOfBoundsException("index " + key + " of " + n);
+            Object old = Array.get(target, i);
+            Object value = coerce(text.trim(), comp);
+            Array.set(target, i, value);
+            return typeName(comp) + " " + fieldName + "[" + key + "]: "
+                    + format(old, depth, seen) + " -> " + format(value, depth, seen);
+        }
+        if (target instanceof java.util.List) {
+            java.util.List list = (java.util.List) target;
+            int i = Integer.parseInt(key);
+            if (i < 0)
+                i += list.size();
+            Object old = list.get(i);
+            Object value = coerceLike(old, text);
+            list.set(i, value);
+            return fieldName + "[" + key + "]: " + format(old, depth, seen)
+                    + " -> " + format(value, depth, seen);
+        }
+        if (target instanceof java.util.Map) {
+            java.util.Map map = (java.util.Map) target;
+            Object k = mapKey(map, key);
+            Object old = map.get(k);
+            Object value = coerceLike(old, text);
+            map.put(k, value);
+            return fieldName + "[" + key + "]: " + format(old, depth, seen)
+                    + " -> " + format(value, depth, seen);
+        }
+        throw new IllegalArgumentException("cannot index " + typeName(target.getClass()));
+    }
+
+    /** List/Map elements have no declared type: follow the old value if it exists. */
+    private static Object coerceLike(Object old, String text) {
+        if (old != null) {
+            try {
+                return coerce(text.trim(), old.getClass());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        try {
+            return Integer.valueOf(text.trim());
+        } catch (NumberFormatException e) {
+            return text;
+        }
     }
 
     /** Declared fields and method signatures - the discovery view. */
@@ -340,7 +523,7 @@ final class RuntimeProbe {
         StringBuilder sb = new StringBuilder();
         sb.append("class ").append(c.getName());
         if (c.getSuperclass() != null && c.getSuperclass() != Object.class)
-            sb.append(" extends ").append(name(c.getSuperclass()));
+            sb.append(" extends ").append(typeName(c.getSuperclass()));
         sb.append('\n').append("  -- fields --\n");
         for (Field f : declared(c)) {
             if (f.isSynthetic())
@@ -350,7 +533,7 @@ final class RuntimeProbe {
                 sb.append("static ");
             if (Modifier.isFinal(f.getModifiers()))
                 sb.append("final ");
-            sb.append(name(f.getType())).append(' ').append(f.getName()).append('\n');
+            sb.append(typeName(f.getType())).append(' ').append(f.getName()).append('\n');
         }
         sb.append("  -- methods --\n");
         for (Method m : allMethods(c)) {
@@ -361,12 +544,12 @@ final class RuntimeProbe {
                 sb.append("static ");
             if (Modifier.isPublic(m.getModifiers()))
                 sb.append("public ");
-            sb.append(name(m.getReturnType())).append(' ').append(m.getName()).append('(');
+            sb.append(typeName(m.getReturnType())).append(' ').append(m.getName()).append('(');
             Class<?>[] ps = m.getParameterTypes();
             for (int i = 0; i < ps.length; i++) {
                 if (i > 0)
                     sb.append(", ");
-                sb.append(name(ps[i]));
+                sb.append(typeName(ps[i]));
             }
             sb.append(")\n");
         }
@@ -421,7 +604,7 @@ final class RuntimeProbe {
 
     private static String dumpStatics(Class<?> c, int depth) {
         StringBuilder sb = new StringBuilder();
-        sb.append(name(c)).append("\n");
+        sb.append(typeName(c)).append("\n");
         for (Field f : c.getDeclaredFields()) {
             if (!Modifier.isStatic(f.getModifiers()))
                 continue;
@@ -429,7 +612,7 @@ final class RuntimeProbe {
                 continue;
             f.setAccessible(true);
             sb.append("  ").append(Modifier.isFinal(f.getModifiers()) ? "final " : "")
-              .append(name(f.getType())).append(' ').append(f.getName()).append(" = ");
+              .append(typeName(f.getType())).append(' ').append(f.getName()).append(" = ");
             try {
                 sb.append(format(f.get(null), depth, new IdentityHashMap<Object, Object>()));
             } catch (IllegalAccessException e) {
@@ -440,7 +623,7 @@ final class RuntimeProbe {
         return sb.toString().trim();
     }
 
-    private static String format(Object v, int depth, IdentityHashMap<Object, Object> seen) {
+    static String format(Object v, int depth, IdentityHashMap<Object, Object> seen) {
         if (v == null)
             return "null";
         Class<?> t = v.getClass();
@@ -452,7 +635,7 @@ final class RuntimeProbe {
             return String.valueOf(v);
         if (t.isArray()) {
             int n = Array.getLength(v);
-            StringBuilder sb = new StringBuilder(name(t)).append('[').append(n).append(']');
+            StringBuilder sb = new StringBuilder(typeName(t)).append('[').append(n).append(']');
             if (n == 0 || n > MAX_ELEMS)
                 return sb.toString();
             sb.append('{');
@@ -464,16 +647,16 @@ final class RuntimeProbe {
             return sb.append('}').toString();
         }
         if (v instanceof Class)
-            return "class " + name((Class<?>) v);
+            return "class " + typeName((Class<?>) v);
 
-        String head = name(t) + "@" + Integer.toHexString(System.identityHashCode(v));
+        String head = typeName(t) + "@" + Integer.toHexString(System.identityHashCode(v));
         if (depth <= 0)
             return head;
         if (seen.containsKey(v))
             return head + "<cycle>";
         seen.put(v, v);
 
-        StringBuilder sb = new StringBuilder(name(t)).append('{');
+        StringBuilder sb = new StringBuilder(typeName(t)).append('{');
         boolean first = true;
         for (Class<?> k = t; k != null && k != Object.class; k = k.getSuperclass()) {
             for (Field f : k.getDeclaredFields()) {
@@ -494,9 +677,9 @@ final class RuntimeProbe {
         return sb.append('}').toString();
     }
 
-    private static String name(Class<?> c) {
+    static String typeName(Class<?> c) {
         if (c.isArray())
-            return name(c.getComponentType()) + "[]";
+            return typeName(c.getComponentType()) + "[]";
         String n = c.getName();
         int dot = n.lastIndexOf('.');
         return dot < 0 ? n : n.substring(dot + 1);
