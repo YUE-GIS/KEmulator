@@ -100,8 +100,30 @@ final class RuntimeProbe {
         Class<?> c = load(spec.substring(0, hash), cl);
         String member = spec.substring(hash + 1);
         int p = member.indexOf('(');
-        if (p >= 0)
-            return callStatic(c, member.substring(0, p).trim(), args(member, p), depth);
+        if (p >= 0) {
+            // Class#obj.method(a) calls an instance method; Class#method(a) is static.
+            int dot = member.lastIndexOf('.', p);
+            if (dot > 0) {
+                String path = member.substring(0, dot);
+                String name = member.substring(dot + 1, p).trim();
+                String[] raw = args(member, p);
+                Exception last = null;
+                for (Object target : resolveAll(c, path)) {
+                    if (target == null)
+                        continue;
+                    try {
+                        return invoke(target.getClass(), target, name, raw, depth);
+                    } catch (NoSuchMethodException e) {
+                        // same-named root of another type: not the branch we want
+                        last = e;
+                    }
+                }
+                if (last != null)
+                    throw last;
+                throw new NoSuchMethodException(path + " is null");
+            }
+            return invoke(c, null, member.substring(0, p).trim(), args(member, p), depth);
+        }
         int eq = member.indexOf('=');
         if (eq > 0)
             return writePath(c, member.substring(0, eq).trim(), member.substring(eq + 1), depth);
@@ -123,7 +145,12 @@ final class RuntimeProbe {
         return raw;
     }
 
-    private static String callStatic(Class<?> c, String name, String[] raw, int depth) throws Exception {
+    /**
+     * Calls a method on c (target == null) or on an instance. Static and
+     * instance calls share this so argument matching behaves the same.
+     */
+    private static String invoke(Class<?> c, Object target, String name, String[] raw, int depth)
+            throws Exception {
         Method found = null;
         Object[] argv = null;
         for (Method m : allMethods(c)) {
@@ -137,10 +164,44 @@ final class RuntimeProbe {
             break;
         }
         if (found == null)
-            throw new NoSuchMethodException(c.getName() + "." + name + "/" + raw.length);
+            throw new NoSuchMethodException(c.getName() + (target == null ? "." : "#") + name
+                    + "/" + raw.length);
         found.setAccessible(true);
-        Object v = found.invoke(null, argv);
+        Object v = found.invoke(target, argv);
         return format(v, depth, new IdentityHashMap<Object, Object>());
+    }
+
+    /**
+     * Every object the path can reach, one per same-named root field.
+     *
+     * Obfuscated classes reuse names ("int c" next to "Hashtable c"), so the
+     * caller picks whichever candidate actually has the method being called.
+     */
+    private static java.util.List<Object> resolveAll(Class<?> c, String path) throws Exception {
+        java.util.List<Object> out = new java.util.ArrayList<Object>();
+        String[] parts = path.split("\\.");
+        java.util.List<Field> roots = fields(c, parts[0]);
+        if (roots.isEmpty())
+            throw new NoSuchFieldException(c.getName() + "." + parts[0]);
+        for (Field root : roots) {
+            Object cur = root.get(null);
+            boolean ok = true;
+            for (int i = 1; i < parts.length && ok; i++) {
+                if (cur == null) {
+                    ok = false;
+                    break;
+                }
+                java.util.List<Field> next = fields(cur.getClass(), parts[i]);
+                if (next.isEmpty()) {
+                    ok = false;
+                    break;
+                }
+                cur = next.get(0).get(cur);
+            }
+            if (ok && cur != null)
+                out.add(cur);
+        }
+        return out;
     }
 
     private static String readPath(Class<?> c, String path, int depth) throws Exception {
