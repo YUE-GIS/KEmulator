@@ -38,8 +38,9 @@ jobs:
       - name: Compile all source roots
         run: |
           mkdir -p build/classes
-          # lib/ has core deps + win32 SWT; home/ has Linux/Mac/ARM SWT + lwjgl natives
-          CP=$(find lib home -name '*.jar' -printf '%p:' | sed 's/:$//')
+          # lib/ has core deps; home/ has per-platform SWT + lwjgl natives.
+          # Pin swt-win32-x86_64.jar (the runtime jar) so older platform SWT jars don't shadow it.
+          CP="home/swt-win32-x86_64.jar:$(find lib -name '*.jar' -printf '%p:')$(find home -name 'lwjgl*.jar' -printf '%p:' | sed 's/:$//')"
           # 3D API modules: m3g_lwjgl -> javax.microedition.m3g,
           # micro3d_dll -> com.mascotcapsule.micro3d.v3
           # x64/src/main -> emulator.EmulatorPlatform (the concrete platform class
