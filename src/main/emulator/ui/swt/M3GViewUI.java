@@ -72,6 +72,8 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 	private boolean shift, control;
 	private int rotateX, rotateY;
 	private long lastUpdate = 1;
+	private boolean changeSelection = true;
+	private boolean releaseTextures;
 
 	private MenuItem renderInvisibleItem;
 
@@ -197,9 +199,11 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 				new TreeItem((TreeItem) widget, SWT.NONE);
 			}
 		}
+		changeSelection = true;
 	}
 
 	private void applyNodeSelection() {
+		changeSelection = false;
 		currentBackground = null;
 		currentNode = null;
 		if (objectTree.getSelectionCount() > 0) {
@@ -223,7 +227,6 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 				M3GView3D.addLight(viewerLight, null);
 			}
 		}
-		this.canvasClientArea = this.canvas.getClientArea();
 	}
 
 	private void update() {
@@ -283,7 +286,7 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 			if (showAxis) {
 				m3gview.drawAxis();
 			}
-			m3gview.setViewport(this.canvasClientArea.width, this.canvasClientArea.height);
+			m3gview.setViewport(0, 0, this.canvasClientArea.width, this.canvasClientArea.height);
 			m3gview.swapBuffers();
 		} catch (Throwable e) {
 			e.printStackTrace();
@@ -349,12 +352,14 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 		sceneLightItem.addSelectionListener(new SelectionAdapter() {
 			public void widgetSelected(SelectionEvent e) {
 				lightingMode = 0;
+				changeSelection = true;
 			}
 		});
 		(this.viewLightItem = new MenuItem(this.lightMenu, SWT.RADIO)).setText(UILocale.get("M3G_VIEW_LIGHT_VIEW", "Viewer Light"));
 		viewLightItem.addSelectionListener(new SelectionAdapter() {
 			public void widgetSelected(SelectionEvent e) {
 				lightingMode = 1;
+				changeSelection = true;
 			}
 		});
 		menuItem3.setMenu(this.lightMenu);
@@ -514,6 +519,14 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 		(this.objectTree = new Tree(this.treePanel, SWT.BORDER)).setHeaderVisible(false);
 		this.objectTree.setLayoutData(layoutData);
 		this.objectTree.setLinesVisible(false);
+		objectTree.addSelectionListener(new SelectionAdapter() {
+			public void widgetSelected(SelectionEvent selectionEvent) {
+				changeSelection = true;
+			}
+			public void widgetDefaultSelected(SelectionEvent selectionEvent) {
+				changeSelection = true;
+			}
+		});
 		this.objectTree.addListener(SWT.Expand, new Listener() {
 			public void handleEvent(Event event) {
 				final TreeItem groupWidget = (TreeItem) event.item;
@@ -570,11 +583,11 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 	private void initCanvas() {
 		GridData layoutData = new GridData(SWT.FILL, SWT.FILL, true, true);
 		try {
-			canvas = GLCanvasUtil.initGLCanvas(canvasPanel, SWT.BORDER | SWT.NO_BACKGROUND, 1);
+			canvas = GLCanvasUtil.initGLCanvas(canvasPanel, SWT.BORDER | SWT.NO_BACKGROUND | SWT.DOUBLE_BUFFERED, 1);
 		} catch (Throwable e) {
 			e.printStackTrace();
 			if (canvas != null) canvas.dispose();
-			canvas = new Canvas(this.canvasPanel, SWT.BORDER | SWT.NO_BACKGROUND);
+			canvas = new Canvas(this.canvasPanel, SWT.BORDER | SWT.NO_BACKGROUND | SWT.DOUBLE_BUFFERED);
 		}
 		if (Utils.win) {
 			poller = new Win32KeyboardPoller((EmulatorScreen) Emulator.getEmulator().getScreen());
@@ -777,9 +790,10 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 	private final class Flusher implements Runnable {
 		public final void run() {
 			glInitialized = m3gview.init(canvas);
-			while (canvas != null) {
-				if (canvas.isDisposed()) {
-					return;
+			while (canvas != null && !canvas.isDisposed()) {
+				if (releaseTextures) {
+					M3GView3D.getViewInstance().releaseTextures(false);
+					releaseTextures = false;
 				}
 				if (glInitialized && renderPending) {
 					try {
@@ -790,7 +804,7 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 					renderPending = false;
 				}
 				try {
-					Thread.sleep(10L);
+					Thread.sleep(15L);
 				} catch (Exception ignored) {
 				}
 			}
@@ -806,18 +820,19 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 						ui.poller.pollKeyboard(ui.canvas);
 					}
 					if (ui.glInitialized) {
-						if (!ui.renderPending) {
+						if (!ui.renderPending && ui.changeSelection) {
 							ui.applyNodeSelection();
-							ui.renderPending = true;
-							return;
+							ui.releaseTextures = true;
 						}
+						ui.canvasClientArea = ui.canvas.getClientArea();
+						ui.renderPending = true;
 					} else {
 						final Rectangle clientArea = ui.canvas.getClientArea();
-						final GC gc;
-						(gc = new GC(ui.canvas)).setBackground(Display.getCurrent().getSystemColor(SWT.COLOR_BLACK));
+						final GC gc = new GC(ui.canvas);
+						gc.setBackground(Display.getCurrent().getSystemColor(SWT.COLOR_BLACK));
 						gc.fillRectangle(clientArea);
 						gc.setForeground(Display.getCurrent().getSystemColor(SWT.COLOR_RED));
-						gc.drawString("M3GView init .....", clientArea.width >> 2, clientArea.height >> 2, true);
+						gc.drawString("M3GView is loading...", clientArea.width >> 2, clientArea.height >> 2, true);
 						gc.dispose();
 					}
 
@@ -832,13 +847,10 @@ public final class M3GViewUI implements MouseMoveListener, DisposeListener, KeyL
 		}
 
 		public final void run() {
-			while (ui.canvas != null) {
-				if (ui.canvas.isDisposed()) {
-					return;
-				}
+			while (ui.canvas != null && !ui.canvas.isDisposed()) {
 				ui.canvas.getDisplay().syncExec(r);
 				try {
-					Thread.sleep(10L);
+					Thread.sleep(15L);
 				} catch (Exception ignored) {
 				}
 			}
